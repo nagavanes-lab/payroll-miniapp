@@ -115,10 +115,6 @@
       <section id="tab-employees" class="tab-panel">
         <div class="section-header">
           <h2 class="section-title">Сотрудники и ставки</h2>
-          <label class="toggle-inline">
-            <input id="showArchivedToggle" type="checkbox" />
-            <span>Архив</span>
-          </label>
         </div>
 
         <div id="employeesList" class="card-list"></div>
@@ -232,7 +228,7 @@
           <textarea id="empNoteInput" class="input textarea" rows="2" placeholder="Телефон, карта, комментарий"></textarea>
         </label>
         <div class="modal-actions">
-          <button id="empArchiveBtn" class="btn btn-danger-ghost hidden" type="button">В архив</button>
+          <button id="empDeleteBtn" class="btn btn-danger-ghost hidden" type="button">Удалить</button>
           <button class="btn btn-primary btn-block" type="submit">Сохранить</button>
         </div>
       </form>
@@ -297,7 +293,7 @@
   <!-- Toast уведомления -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./storage.js?v=2"></script>
-  <script src="./app.js?v=2"></script>
+  <script src="./storage.js?v=3"></script>
+  <script src="./app.js?v=3"></script>
 </body>
 </html>
