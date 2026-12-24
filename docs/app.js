@@ -453,7 +453,7 @@
   }
 
   function renderEmployees() {
-    const items = state.showArchived ? state.allEmployees : state.employees;
+    const items = state.allEmployees;
     const list = document.getElementById("employeesList");
 
     if (!items.length) {
@@ -550,14 +550,8 @@
     document.getElementById("empRateInput").value = emp ? emp.daily_rate : "";
     document.getElementById("empNoteInput").value = emp ? emp.note : "";
 
-    const archiveBtn = document.getElementById("empArchiveBtn");
-    if (emp) {
-      archiveBtn.classList.remove("hidden");
-      archiveBtn.textContent = emp.is_active ? "В архив" : "Восстановить";
-      archiveBtn.dataset.nextActive = emp.is_active ? "0" : "1";
-    } else {
-      archiveBtn.classList.add("hidden");
-    }
+    const delBtn = document.getElementById("empDeleteBtn");
+    delBtn.classList.toggle("hidden", !emp);
     showModal("employeeModal");
   }
 
@@ -821,11 +815,6 @@
       await loadAdvances();
     });
 
-    document.getElementById("showArchivedToggle").addEventListener("change", (e) => {
-      state.showArchived = e.target.checked;
-      renderEmployees();
-    });
-
     document.querySelectorAll("[data-close-modal]").forEach((el) => {
       el.addEventListener("click", () => closeModal(el.dataset.closeModal));
     });
@@ -875,6 +864,10 @@
     // Сотрудник
     document.getElementById("employeeForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      if (submitBtn.disabled) return;
+      submitBtn.disabled = true;
+
       const id = document.getElementById("empIdInput").value;
       const payload = {
         name: document.getElementById("empNameInput").value.trim(),
@@ -895,15 +888,30 @@
         await refreshAll();
       } catch (err) {
         showToast(err.message);
+      } finally {
+        submitBtn.disabled = false;
       }
     });
 
-    document.getElementById("empArchiveBtn").addEventListener("click", async () => {
+    document.getElementById("empDeleteBtn").addEventListener("click", async () => {
       const id = Number(document.getElementById("empIdInput").value);
-      const nextActive = document.getElementById("empArchiveBtn").dataset.nextActive === "1";
+      const empName = document.getElementById("empNameInput").value.trim() || "сотрудника";
+      if (!id) return;
+      const msg = `Удалить «${empName}» безвозвратно вместе со всеми его отметками и авансами?`;
+      const confirmed = await new Promise((resolve) => {
+        if (tg && typeof tg.showConfirm === "function") {
+          try {
+            tg.showConfirm(msg, (ok) => resolve(Boolean(ok)));
+            return;
+          } catch (_) {}
+        }
+        resolve(window.confirm(msg));
+      });
+      if (!confirmed) return;
       try {
-        await store.updateEmployee(id, { is_active: nextActive });
-        showToast(nextActive ? "Сотрудник восстановлен" : "Сотрудник перенесён в архив");
+        await store.deleteEmployee(id);
+        haptic("medium");
+        showToast("Сотрудник удалён");
         closeModal("employeeModal");
         await refreshAll();
       } catch (err) {
