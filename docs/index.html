@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Учёт зарплаты — Подённый табель и авансы</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
 </head>
 <body>
   <div id="app" class="app">
@@ -97,15 +97,22 @@
 
       <!-- Вкладка 3: Авансы -->
       <section id="tab-advances" class="tab-panel">
+        <div class="adv-summary-card">
+          <div class="adv-summary-left">
+            <span class="summary-label">Выдано авансов за месяц</span>
+            <strong id="advancesSumValue" class="adv-summary-value">0 ₽</strong>
+          </div>
+          <span id="advancesCountBadge" class="badge pill-danger">0 шт.</span>
+        </div>
+
         <div class="filters-row single-col">
-          <select id="advanceEmployeeFilter" class="input select-input">
+          <select id="advanceEmployeeFilter" class="input select-input" aria-label="Фильтр по сотруднику">
             <option value="">Все сотрудники</option>
           </select>
         </div>
 
         <div class="section-header">
-          <h2 class="section-title">Выданные авансы</h2>
-          <span id="advancesSumBadge" class="badge pill-danger">0 ₽</span>
+          <h2 class="section-title">История авансов</h2>
         </div>
 
         <div id="advancesList" class="card-list"></div>
@@ -293,7 +300,7 @@
   <!-- Toast уведомления -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./storage.js?v=3"></script>
-  <script src="./app.js?v=3"></script>
+  <script src="./storage.js?v=4"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>
