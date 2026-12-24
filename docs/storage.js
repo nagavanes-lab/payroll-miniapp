@@ -297,6 +297,53 @@
       return emp;
     }
 
+    async deleteEmployee(id) {
+      const targetId = Number(id);
+      const before = this.employees.length;
+      this.employees = this.employees.filter((e) => e.id !== targetId);
+      if (this.employees.length === before) return false;
+
+      await this._ensureAllMonths();
+
+      // Удаляем все отметки дней и авансы этого сотрудника
+      for (const m of this.monthsIndex) {
+        const suf = monthKeySuffix(m);
+        const dayMap = this.daysByMonth[m] || {};
+        let daysChanged = false;
+        for (const key of Object.keys(dayMap)) {
+          if (Number(dayMap[key].employee_id) === targetId) {
+            delete dayMap[key];
+            daysChanged = true;
+          }
+        }
+        if (daysChanged) {
+          await writeJson(`${PREFIX}days_${suf}`, dayMap);
+        }
+
+        const advs = this.advancesByMonth[m] || [];
+        const nextAdvs = advs.filter((a) => Number(a.employee_id) !== targetId);
+        if (nextAdvs.length !== advs.length) {
+          this.advancesByMonth[m] = nextAdvs;
+          await writeJson(`${PREFIX}adv_${suf}`, nextAdvs);
+        }
+      }
+
+      // Удаляем отметки о выплатах этого сотрудника
+      let payoutsChanged = false;
+      for (const key of Object.keys(this.payouts)) {
+        if (Number(this.payouts[key].employee_id) === targetId || key.startsWith(`${targetId}_`)) {
+          delete this.payouts[key];
+          payoutsChanged = true;
+        }
+      }
+      if (payoutsChanged) {
+        await writeJson(`${PREFIX}payouts`, this.payouts);
+      }
+
+      await writeJson(`${PREFIX}employees`, this.employees);
+      return true;
+    }
+
     // ---------- Daily Sheet ----------
 
     async getDaySheet(workDate) {
