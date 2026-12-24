@@ -141,6 +141,8 @@
   async function loadDaySheet() {
     document.getElementById("dayLabelBtn").textContent = formatDayLabel(state.selectedDate);
     document.getElementById("dayPickerInput").value = state.selectedDate;
+    const todayBtn = document.getElementById("todayBtn");
+    if (todayBtn) todayBtn.classList.toggle("hidden", state.selectedDate === todayStr());
     state.daySheet = await store.getDaySheet(state.selectedDate);
     renderDaySheet();
   }
@@ -414,8 +416,14 @@
 
   function renderAdvances() {
     const total = state.advances.reduce((acc, a) => acc + Number(a.amount || 0), 0);
-    document.getElementById("advancesSumBadge").textContent =
-      total > 0 ? `−${formatMoney(total)}` : formatMoney(0);
+    const sumEl = document.getElementById("advancesSumValue");
+    if (sumEl) {
+      sumEl.textContent = total > 0 ? `−${formatMoney(total)}` : formatMoney(0);
+    }
+    const cntEl = document.getElementById("advancesCountBadge");
+    if (cntEl) {
+      cntEl.textContent = `${state.advances.length} шт.`;
+    }
 
     const list = document.getElementById("advancesList");
     if (!state.advances.length) {
@@ -431,15 +439,17 @@
 
     list.innerHTML = state.advances
       .map((adv) => `
-        <div class="card card-clickable" data-edit-adv="${adv.id}">
+        <div class="card card-clickable adv-card" data-edit-adv="${adv.id}">
           <div class="card-top">
             <div>
               <h3 class="card-title">${escapeHtml(adv.employee_name)}</h3>
-              <p class="card-sub">${formatDateRu(adv.advance_date)}</p>
+              <div class="adv-meta-row">
+                <span>📅 ${formatDateRu(adv.advance_date)}</span>
+              </div>
             </div>
             <div class="card-amount text-danger">−${formatMoney(adv.amount)}</div>
           </div>
-          ${adv.comment ? `<p class="work-desc text-hint">${escapeHtml(adv.comment)}</p>` : ""}
+          ${adv.comment ? `<p class="adv-comment">${escapeHtml(adv.comment)}</p>` : ""}
         </div>
       `)
       .join("");
