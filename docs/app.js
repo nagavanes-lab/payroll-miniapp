@@ -61,7 +61,28 @@
   function formatDayLabel(isoDate) {
     const [y, m, d] = isoDate.split("-").map(Number);
     const dt = new Date(y, m - 1, d);
-    return `${WEEKDAYS_RU[dt.getDay()]}, ${d} ${MONTHS_GEN_RU[m - 1]} ${y}`;
+    const today = todayStr();
+    const yesterday = shiftDate(today, -1);
+    const tomorrow = shiftDate(today, 1);
+
+    let prefix = WEEKDAYS_RU[dt.getDay()];
+    if (isoDate === today) prefix = "Сегодня";
+    else if (isoDate === yesterday) prefix = "Вчера";
+    else if (isoDate === tomorrow) prefix = "Завтра";
+
+    return `📅 ${prefix}, ${d} ${MONTHS_GEN_RU[m - 1]} ${y}`;
+  }
+
+  function updateLiveClock() {
+    const el = document.getElementById("modeBadge");
+    if (!el) return;
+    const now = new Date();
+    const day = now.getDate();
+    const month = MONTHS_GEN_RU[now.getMonth()];
+    const year = now.getFullYear();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    el.textContent = `${day} ${month} ${year} • ${hh}:${mm}`;
   }
 
   function formatMonthLabel(monthStr) {
@@ -760,6 +781,13 @@
       await Promise.all([loadDaySheet(), loadPayroll(), loadAdvances()]);
     });
 
+    document.getElementById("dayLabelBtn").addEventListener("click", () => {
+      const picker = document.getElementById("dayPickerInput");
+      if (picker && typeof picker.showPicker === "function") {
+        try { picker.showPicker(); } catch (_) {}
+      }
+    });
+
     document.getElementById("dayPickerInput").addEventListener("change", async (e) => {
       if (!e.target.value) return;
       state.selectedDate = e.target.value;
@@ -975,18 +1003,14 @@
 
   async function init() {
     bindEvents();
+    updateLiveClock();
+    setInterval(updateLiveClock, 15000);
     try {
       await store.init();
       const cfg = store.getConfig();
       state.currency = cfg.currency || "₽";
-      const userName = cfg.user && cfg.user.first_name ? cfg.user.first_name : "Руководитель";
-      document.getElementById("modeBadge").textContent =
-        cfg.storage_mode === "telegram_cloud"
-          ? `Облако Telegram • ${userName}`
-          : `Локальный браузер • ${userName}`;
       await refreshAll();
     } catch (err) {
-      document.getElementById("modeBadge").textContent = "Ошибка загрузки";
       showToast(err.message || "Ошибка инициализации");
     }
   }
