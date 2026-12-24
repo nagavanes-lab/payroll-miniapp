@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Учёт зарплаты — Подённый табель и авансы</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <!-- Верхняя панель -->
+    <header class="topbar">
+      <div class="topbar-row">
+        <div>
+          <h1 class="app-title">Учёт зарплаты</h1>
+          <p id="modeBadge" class="app-subtitle">Загрузка...</p>
+        </div>
+        <button id="primaryAddBtn" class="btn btn-primary btn-sm" type="button">+ Аванс</button>
+      </div>
+
+      <!-- Переключатель дня (для вкладки Табель) -->
+      <div id="dayBar" class="period-bar">
+        <button id="prevDayBtn" class="icon-btn" type="button" aria-label="Предыдущий день">‹</button>
+        <div class="period-center">
+          <button id="dayLabelBtn" class="period-label-btn" type="button">—</button>
+          <input id="dayPickerInput" class="hidden-date-input" type="date" />
+        </div>
+        <div class="period-right">
+          <button id="todayBtn" class="btn btn-ghost btn-xs" type="button">Сегодня</button>
+          <button id="nextDayBtn" class="icon-btn" type="button" aria-label="Следующий день">›</button>
+        </div>
+      </div>
+
+      <!-- Переключатель месяца (для вкладок Зарплата и Авансы) -->
+      <div id="monthBar" class="period-bar hidden">
+        <button id="prevMonthBtn" class="icon-btn" type="button" aria-label="Предыдущий месяц">‹</button>
+        <div id="monthLabel" class="period-label">—</div>
+        <button id="nextMonthBtn" class="icon-btn" type="button" aria-label="Следующий месяц">›</button>
+      </div>
+    </header>
+
+    <!-- Контент вкладок -->
+    <main class="content">
+      <!-- Вкладка 1: Ежедневный табель -->
+      <section id="tab-day" class="tab-panel active">
+        <div class="day-stats">
+          <div class="mini-stat">
+            <span class="mini-stat-label">Работали</span>
+            <strong id="dayWorkedCount">0</strong>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-stat-label">Не работали</span>
+            <strong id="dayOffCount">0</strong>
+          </div>
+          <div class="mini-stat mini-stat-accent">
+            <span class="mini-stat-label">За день</span>
+            <strong id="dayTotalEarned">0 ₽</strong>
+          </div>
+        </div>
+
+        <div class="section-header">
+          <h2 class="section-title">Отметка по сотрудникам</h2>
+          <span id="dayUnmarkedBadge" class="badge"></span>
+        </div>
+
+        <div id="daySheetList" class="card-list"></div>
+      </section>
+
+      <!-- Вкладка 2: Зарплата и баланс за месяц -->
+      <section id="tab-payroll" class="tab-panel">
+        <div class="summary-grid">
+          <div class="summary-card summary-card-accent">
+            <div class="summary-label">Итого баланс к выплате</div>
+            <div id="sumBalance" class="summary-value">0 ₽</div>
+            <div id="sumWorkedMeta" class="summary-meta">Отработано смен: 0</div>
+          </div>
+          <div class="summary-card">
+            <div class="summary-label">Начислено за дни</div>
+            <div id="sumEarned" class="summary-value">0 ₽</div>
+            <div class="summary-meta">Только рабочие дни</div>
+          </div>
+          <div class="summary-card">
+            <div class="summary-label">Выдано авансов</div>
+            <div id="sumAdvances" class="summary-value text-danger">0 ₽</div>
+            <div class="summary-meta">Вычитается из итога</div>
+          </div>
+        </div>
+
+        <div class="section-header">
+          <h2 class="section-title">Баланс сотрудников</h2>
+          <button id="copyAllReportBtn" class="btn btn-ghost btn-sm" type="button">📋 Отчёт</button>
+        </div>
+
+        <div id="payrollList" class="card-list"></div>
+      </section>
+
+      <!-- Вкладка 3: Авансы -->
+      <section id="tab-advances" class="tab-panel">
+        <div class="filters-row single-col">
+          <select id="advanceEmployeeFilter" class="input select-input">
+            <option value="">Все сотрудники</option>
+          </select>
+        </div>
+
+        <div class="section-header">
+          <h2 class="section-title">Выданные авансы</h2>
+          <span id="advancesSumBadge" class="badge pill-danger">0 ₽</span>
+        </div>
+
+        <div id="advancesList" class="card-list"></div>
+      </section>
+
+      <!-- Вкладка 4: Сотрудники и резервная копия -->
+      <section id="tab-employees" class="tab-panel">
+        <div class="section-header">
+          <h2 class="section-title">Сотрудники и ставки</h2>
+          <label class="toggle-inline">
+            <input id="showArchivedToggle" type="checkbox" />
+            <span>Архив</span>
+          </label>
+        </div>
+
+        <div id="employeesList" class="card-list"></div>
+
+        <div class="backup-box">
+          <div class="section-title" style="margin-bottom: 8px;">Резервная копия данных</div>
+          <p class="card-sub" style="margin-bottom: 10px;">
+            Данные автоматически сохраняются в облаке Telegram. При желании можно сохранить или восстановить JSON-копию.
+          </p>
+          <div class="quick-actions" style="margin-top: 0;">
+            <button id="exportBackupBtn" class="btn btn-ghost btn-sm" type="button">⬇ Скачать копию</button>
+            <button id="importBackupBtn" class="btn btn-ghost btn-sm" type="button">⬆ Загрузить копию</button>
+          </div>
+          <input id="importBackupInput" type="file" accept="application/json" class="hidden" />
+        </div>
+      </section>
+    </main>
+
+    <!-- Нижняя навигация -->
+    <nav class="bottom-nav" aria-label="Навигация">
+      <button class="nav-btn active" data-tab="day" type="button">
+        <span class="nav-icon">📅</span>
+        <span class="nav-text">Табель</span>
+      </button>
+      <button class="nav-btn" data-tab="payroll" type="button">
+        <span class="nav-icon">💰</span>
+        <span class="nav-text">Зарплата</span>
+      </button>
+      <button class="nav-btn" data-tab="advances" type="button">
+        <span class="nav-icon">💸</span>
+        <span class="nav-text">Авансы</span>
+      </button>
+      <button class="nav-btn" data-tab="employees" type="button">
+        <span class="nav-icon">👥</span>
+        <span class="nav-text">Люди</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Модальное окно: Отметка дня сотрудника -->
+  <div id="dayEntryModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="dayEntryModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3 id="dayEntryTitle" class="modal-title">Отметка дня</h3>
+          <p id="dayEntrySubtitle" class="modal-subtitle"></p>
+        </div>
+        <button class="icon-btn" type="button" data-close-modal="dayEntryModal">✕</button>
+      </div>
+      <form id="dayEntryForm" class="form">
+        <input id="dayEntryEmpId" type="hidden" />
+        <input id="dayEntryDate" type="hidden" />
+
+        <div class="segmented" role="radiogroup">
+          <button id="statusWorkedBtn" class="seg-btn active-worked" type="button" data-worked="1">
+            ✅ Работал
+          </button>
+          <button id="statusOffBtn" class="seg-btn" type="button" data-worked="0">
+            🚫 Не работал (0 ₽)
+          </button>
+        </div>
+
+        <label id="dayRateField" class="field">
+          <span class="field-label">Ставка за этот день *</span>
+          <input id="dayEntryRate" class="input" type="number" min="0" step="any" placeholder="5000" />
+        </label>
+
+        <label class="field">
+          <span id="dayDescLabel" class="field-label">Какую работу выполнял</span>
+          <textarea
+            id="dayEntryDesc"
+            class="input textarea"
+            rows="4"
+            placeholder="Опишите, что делал сотрудник в этот день..."
+          ></textarea>
+        </label>
+
+        <div class="modal-actions">
+          <button id="dayEntryClearBtn" class="btn btn-danger-ghost hidden" type="button">Сбросить</button>
+          <button class="btn btn-primary btn-block" type="submit">Сохранить день</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Сотрудник -->
+  <div id="employeeModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="employeeModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="employeeModalTitle" class="modal-title">Новый сотрудник</h3>
+        <button class="icon-btn" type="button" data-close-modal="employeeModal">✕</button>
+      </div>
+      <form id="employeeForm" class="form">
+        <input id="empIdInput" type="hidden" />
+        <label class="field">
+          <span class="field-label">Имя / ФИО *</span>
+          <input id="empNameInput" class="input" type="text" required placeholder="Например, Иван Петров" />
+        </label>
+        <label class="field">
+          <span class="field-label">Должность / специальность</span>
+          <input id="empPositionInput" class="input" type="text" placeholder="Например, Монтажник" />
+        </label>
+        <label class="field">
+          <span class="field-label">Дневная ставка (за 1 рабочий день) *</span>
+          <input id="empRateInput" class="input" type="number" min="0" step="any" required placeholder="5000" />
+        </label>
+        <label class="field">
+          <span class="field-label">Заметка</span>
+          <textarea id="empNoteInput" class="input textarea" rows="2" placeholder="Телефон, карта, комментарий"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button id="empArchiveBtn" class="btn btn-danger-ghost hidden" type="button">В архив</button>
+          <button class="btn btn-primary btn-block" type="submit">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Аванс -->
+  <div id="advanceModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="advanceModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="advanceModalTitle" class="modal-title">Выдать аванс</h3>
+        <button class="icon-btn" type="button" data-close-modal="advanceModal">✕</button>
+      </div>
+      <form id="advanceForm" class="form">
+        <input id="advIdInput" type="hidden" />
+        <label class="field">
+          <span class="field-label">Сотрудник *</span>
+          <select id="advEmployeeInput" class="input select-input" required></select>
+        </label>
+        <div class="form-row">
+          <label class="field">
+            <span class="field-label">Дата *</span>
+            <input id="advDateInput" class="input" type="date" required />
+          </label>
+          <label class="field">
+            <span class="field-label">Сумма аванса *</span>
+            <input id="advAmountInput" class="input" type="number" min="1" step="any" required placeholder="25000" />
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-label">Комментарий</span>
+          <input id="advCommentInput" class="input" type="text" placeholder="Например, на карту или наличными" />
+        </label>
+        <div class="modal-actions">
+          <button id="advDeleteBtn" class="btn btn-danger-ghost hidden" type="button">Удалить</button>
+          <button class="btn btn-primary btn-block" type="submit">Сохранить аванс</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Детализация сотрудника за месяц -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="detailModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3 id="detailTitle" class="modal-title">Сотрудник</h3>
+          <p id="detailSubtitle" class="modal-subtitle"></p>
+        </div>
+        <button class="icon-btn" type="button" data-close-modal="detailModal">✕</button>
+      </div>
+      <div id="detailBody" class="detail-body"></div>
+      <div class="modal-actions">
+        <button id="detailAddAdvBtn" class="btn btn-ghost" type="button">+ Аванс</button>
+        <button id="detailCopyBtn" class="btn btn-primary btn-block" type="button">📋 Скопировать отчёт</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast уведомления -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./storage.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
