@@ -301,6 +301,18 @@
           <input id="dayEntryRate" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="5000" />
         </label>
 
+        <div id="dayOvertimeBox" class="form-row">
+          <label class="field">
+            <span class="field-label">Переработка (часов)</span>
+            <input id="dayOvertimeHours" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="0" />
+          </label>
+          <label class="field">
+            <span class="field-label">Доплата за 1 час</span>
+            <input id="dayOvertimeRate" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="500" />
+          </label>
+        </div>
+        <div id="dayCalcPreview" class="card-sub" style="margin-top: -4px; font-weight: 600;"></div>
+
         <label class="field">
           <span id="dayDescLabel" class="field-label">Какую работу выполнял</span>
           <textarea id="dayEntryDesc" class="input textarea" rows="4" placeholder="Опишите, что делал сотрудник..."></textarea>
@@ -335,6 +347,10 @@
         <label class="field">
           <span class="field-label">Дневная ставка (за 1 рабочий день) *</span>
           <input id="empRateInput" class="input" type="text" inputmode="decimal" autocomplete="off" required placeholder="5000" />
+        </label>
+        <label class="field">
+          <span class="field-label">Ставка переработки (за 1 час, необязательно)</span>
+          <input id="empOvertimeRateInput" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="500" />
         </label>
         <label class="field">
           <span class="field-label">Заметка</span>
@@ -493,6 +509,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=9"></script>
+  <script src="/app.js?v=10"></script>
 </body>
 </html>
