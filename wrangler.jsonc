@@ -12,6 +12,10 @@
       "enabled": true
     }
   },
+  "vars": {
+    "OWNER_USERNAME": "etoje7up",
+    "CURRENCY": "₽"
+  },
   "d1_databases": [
     {
       "binding": "DB",
