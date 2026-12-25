@@ -30,37 +30,23 @@
     </div>
   </div>
 
-  <!-- Экран: Вход по 6-значному коду из Telegram -->
+  <!-- Экран: Требуется авторизация в чате с ботом -->
   <div id="otpScreen" class="gate-screen hidden">
     <div class="gate-card">
-      <div class="gate-icon">🔐</div>
-      <h2 class="gate-title">Подтверждение входа</h2>
+      <div class="gate-icon">🔒</div>
+      <h2 class="gate-title">Нужна авторизация в чате</h2>
       <p id="otpGreeting" class="gate-text">
-        Для входа получите одноразовый 6-значный код в чате с ботом в Telegram.
+        Пока вы не пройдёте авторизацию в чате с ботом, открыть приложение нельзя.
       </p>
-
-      <button id="requestCodeBtn" class="btn btn-primary btn-block" type="button">
-        📩 Отправить код в Telegram
+      <div class="gate-info-box" style="text-align: left; font-weight: 500; line-height: 1.55;">
+        1. Закройте это окно и вернитесь в чат с ботом.<br />
+        2. Отправьте команду <b>/start</b>.<br />
+        3. Введите полученный 6-значный код прямо в чат.<br />
+        4. После подтверждения появится кнопка входа в приложение.
+      </div>
+      <button id="closeToChatBtn" class="btn btn-primary btn-block" type="button">
+        💬 Перейти в чат с ботом
       </button>
-
-      <form id="otpForm" class="form" style="margin-top: 14px;">
-        <label class="field">
-          <span class="field-label">Код из Telegram (6 цифр)</span>
-          <input
-            id="otpCodeInput"
-            class="input otp-input"
-            type="text"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            maxlength="6"
-            placeholder="000000"
-            required
-          />
-        </label>
-        <button id="verifyCodeBtn" class="btn btn-success btn-block" type="submit">Войти</button>
-      </form>
-
-      <p id="otpError" class="gate-error hidden"></p>
     </div>
   </div>
 
@@ -536,6 +522,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=14"></script>
+  <script src="/app.js?v=15"></script>
 </body>
 </html>
