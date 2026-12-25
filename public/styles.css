@@ -422,6 +422,35 @@ body {
   white-space: nowrap;
 }
 
+.cal-day-adv {
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: 4px;
+  padding: 1px 3px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.segmented-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+.seg-btn.active-adv {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
 .card-clickable {
   cursor: pointer;
   transition: transform 0.1s ease;
