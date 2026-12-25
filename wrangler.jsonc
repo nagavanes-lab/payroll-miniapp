@@ -11,5 +11,12 @@
     "traces": {
       "enabled": true
     }
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "payroll-db",
+      "database_id": "8659eaf1-b8eb-49e8-ac93-5d36ba7e9d0a"
+    }
+  ]
 }
