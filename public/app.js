@@ -864,6 +864,9 @@
     grid.querySelectorAll("[data-vcal-date]").forEach((btn) => {
       btn.addEventListener("click", () => {
         haptic("light");
+        grid.querySelectorAll(".cal-cell-selected").forEach((el) => el.classList.remove("cal-cell-selected"));
+        btn.classList.add("cal-cell-selected");
+
         const iso = btn.dataset.vcalDate;
         const entry = entriesByDate[iso] || null;
         const dayAdvs = advsByDate[iso] || [];
