@@ -212,11 +212,11 @@
         return;
       }
 
-      if (res.status === "otp_required") {
+      if (res.status === "chat_auth_required" || res.status === "otp_required") {
         state.user = res.user;
         const name = (res.user && res.user.first_name) || "пользователь";
         document.getElementById("otpGreeting").textContent =
-          `Здравствуйте, ${name}! Нажмите кнопку ниже, чтобы получить 6-значный код входа в Telegram.`;
+          `${name}, сначала пройдите авторизацию кодом в чате с ботом — пока она не завершена, приложение закрыто.`;
         showScreen("otpScreen");
         return;
       }
@@ -1261,47 +1261,12 @@
   }
 
   function bindEvents() {
-    // OTP screen events
-    document.getElementById("requestCodeBtn").addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      const errEl = document.getElementById("otpError");
-      errEl.classList.add("hidden");
-      btn.disabled = true;
-      btn.textContent = "Отправляем код...";
-      try {
-        await api("/api/auth/request-code", { method: "POST" });
-        haptic("medium");
-        showToast("Код отправлен в чат с ботом!");
-        btn.textContent = "📩 Отправить код повторно";
-        document.getElementById("otpCodeInput").focus();
-      } catch (err) {
-        errEl.textContent = err.message;
-        errEl.classList.remove("hidden");
-        btn.textContent = "📩 Отправить код в Telegram";
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    document.getElementById("otpForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const errEl = document.getElementById("otpError");
-      errEl.classList.add("hidden");
-      const btn = document.getElementById("verifyCodeBtn");
-      btn.disabled = true;
-      try {
-        const res = await api("/api/auth/verify-code", {
-          method: "POST",
-          body: JSON.stringify({ code: document.getElementById("otpCodeInput").value.trim() }),
-        });
-        localStorage.setItem(SESSION_KEY, res.session_token);
-        haptic("medium");
-        await checkAuthAndBoot();
-      } catch (err) {
-        errEl.textContent = err.message;
-        errEl.classList.remove("hidden");
-      } finally {
-        btn.disabled = false;
+    // Кнопка возврата в чат с ботом для авторизации
+    document.getElementById("closeToChatBtn").addEventListener("click", () => {
+      if (tg && typeof tg.close === "function") {
+        tg.close();
+      } else {
+        showToast("Перейдите в чат с ботом и отправьте /start");
       }
     });
 
