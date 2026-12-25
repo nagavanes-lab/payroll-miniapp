@@ -168,7 +168,19 @@
     if (token) {
       headers["X-Session-Token"] = token;
     }
-    const resp = await fetch(path, { ...options, headers });
+    const method = (options.method || "GET").toUpperCase();
+    const canRetry = method === "GET" || method === "PUT";
+    let resp;
+    try {
+      resp = await fetch(path, { ...options, headers });
+    } catch (netErr) {
+      if (canRetry) {
+        await new Promise((r) => setTimeout(r, 350));
+        resp = await fetch(path, { ...options, headers });
+      } else {
+        throw new Error("Нет связи с сервером. Попробуйте ещё раз.");
+      }
+    }
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       const err = new Error(data.error || `Ошибка сервера (${resp.status})`);
@@ -327,17 +339,23 @@
       .map((item) => {
         let cardCls = "card card-clickable";
         let statusBadge = `<span class="badge pill-muted">Не отмечен</span>`;
+        const extraTags = [];
         if (item.status === "worked") {
           cardCls += " card-worked";
           const shiftH = Number(item.shift_hours || 8);
           const workedH = Number(item.worked_hours || shiftH);
-          const partialTag = workedH > 0 && workedH < shiftH ? ` • 🕒 ${workedH}/${shiftH}ч` : "";
-          const otTag = item.overtime_hours > 0 ? ` • ⏱ +${item.overtime_hours}ч` : "";
-          statusBadge = `<span class="badge pill-success">+${formatMoney(item.earned)}${partialTag}${otTag}</span>`;
+          if (workedH > 0 && workedH < shiftH) {
+            extraTags.push(`<span class="badge pill-warning">🕒 ${workedH}/${shiftH}ч</span>`);
+          }
+          if (item.overtime_hours > 0) {
+            extraTags.push(`<span class="badge pill-success">⏱ +${item.overtime_hours}ч (+${formatMoney(item.overtime_pay)})</span>`);
+          }
+          statusBadge = `<span class="badge pill-success">+${formatMoney(item.earned)}</span>`;
         } else if (item.status === "off") {
           cardCls += " card-off";
           statusBadge = `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`;
         }
+        const tagsBlock = extraTags.length ? `<div class="card-tags">${extraTags.join("")}</div>` : "";
         const descBlock = item.description
           ? `<p class="work-desc">${escapeHtml(item.description)}</p>`
           : item.status === "worked"
@@ -353,6 +371,7 @@
               </div>
               ${statusBadge}
             </div>
+            ${tagsBlock}
             ${descBlock}
             <div class="quick-actions">
               <button class="btn btn-sm ${item.status === "worked" ? "btn-success" : "btn-ghost"}" type="button" data-quick-worked="${item.employee_id}">✅ Работал</button>
@@ -471,7 +490,13 @@
     const data = state.payroll;
     if (!data) return;
     const t = data.totals;
-    document.getElementById("sumBalance").textContent = formatMoney(t.balance_total);
+    const sumBalEl = document.getElementById("sumBalance");
+    sumBalEl.textContent = formatMoney(t.balance_total);
+    const balCard = sumBalEl.closest(".summary-card");
+    if (balCard) {
+      balCard.classList.toggle("summary-card-danger", t.balance_total < 0);
+      balCard.classList.toggle("summary-card-accent", t.balance_total >= 0);
+    }
     document.getElementById("sumEarned").textContent = formatMoney(t.earned_total);
     document.getElementById("sumAdvances").textContent = t.advances_total > 0 ? `−${formatMoney(t.advances_total)}` : formatMoney(0);
     document.getElementById("sumWorkedMeta").textContent = `Отработано смен: ${t.worked_days} • Закрыто: ${t.paid_count} из ${t.employees_count}`;
@@ -788,7 +813,10 @@
   }
 
   function formatCompactAmt(val) {
-    const n = Number(val || 0);
+    const n = Math.round(Number(val || 0));
+    if (n >= 10000) {
+      return n % 1000 === 0 ? `${n / 1000}т` : `${Math.round(n / 100) / 10}т`;
+    }
     if (n >= 1000 && n % 1000 === 0) return `${n / 1000}т`;
     return String(n);
   }
@@ -847,6 +875,11 @@
     document.getElementById("empCalAdvances").textContent =
       s.advances_total > 0 ? `−${formatMoney(s.advances_total)}` : formatMoney(0);
     document.getElementById("empCalBalance").textContent = formatMoney(s.balance);
+    const calBalCard = document.getElementById("empCalBalanceCard");
+    if (calBalCard) {
+      calBalCard.classList.toggle("mini-stat-danger", s.balance < 0);
+      calBalCard.classList.toggle("mini-stat-accent", s.balance >= 0);
+    }
 
     const entriesByDate = {};
     (data.entries || []).forEach((e) => {
@@ -1089,18 +1122,30 @@
     document.getElementById("detailSubtitle").textContent = `${formatMonthLabel(state.month)} • ставка ${formatMoney(item.daily_rate)}/день`;
     const balCls = item.balance < 0 ? "text-danger" : (item.balance > 0 ? "text-success" : "");
     const daysHtml = item.entries.length
-      ? item.entries.map((e) => `
-          <div class="card ${e.worked ? "card-worked" : "card-off"}">
-            <div class="card-top">
-              <span class="card-sub"><b>${formatDateRu(e.work_date)}</b></span>
-              ${e.worked
-                ? `<span class="badge pill-success">+${formatMoney(e.earned)}${e.overtime_hours > 0 ? ` (⏱ +${e.overtime_hours}ч)` : ""}</span>`
-                : `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`
-              }
+      ? item.entries.map((e) => {
+          const shiftH = Number(e.shift_hours || item.shift_hours || 8);
+          const workedH = Number(e.worked_hours || shiftH);
+          const tags = [];
+          if (e.worked && workedH > 0 && workedH < shiftH) {
+            tags.push(`<span class="badge pill-warning">🕒 ${workedH}/${shiftH}ч</span>`);
+          }
+          if (e.worked && e.overtime_hours > 0) {
+            tags.push(`<span class="badge pill-success">⏱ +${e.overtime_hours}ч</span>`);
+          }
+          return `
+            <div class="card ${e.worked ? "card-worked" : "card-off"}">
+              <div class="card-top">
+                <span class="card-sub"><b>${formatDateRu(e.work_date)}</b></span>
+                ${e.worked
+                  ? `<span class="badge pill-success">+${formatMoney(e.earned)}</span>`
+                  : `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`
+                }
+              </div>
+              ${tags.length ? `<div class="card-tags">${tags.join("")}</div>` : ""}
+              ${e.description ? `<p class="work-desc">${escapeHtml(e.description)}</p>` : ""}
             </div>
-            ${e.description ? `<p class="work-desc">${escapeHtml(e.description)}</p>` : ""}
-          </div>
-        `).join("")
+          `;
+        }).join("")
       : `<div class="empty-state"><p>За этот месяц нет отмеченных дней.</p></div>`;
     const advHtml = item.advances.length
       ? item.advances.map((a) => `
@@ -1149,9 +1194,12 @@
     if (item.entries.length) {
       lines.push("", "По дням:");
       item.entries.forEach((e) => {
+        const shiftH = Number(e.shift_hours || item.shift_hours || 8);
+        const workedH = Number(e.worked_hours || shiftH);
+        const partialPart = e.worked && workedH > 0 && workedH < shiftH ? `, ${workedH}/${shiftH} ч` : "";
         const otPart = e.overtime_hours > 0 ? `, перераб. ${e.overtime_hours} ч × ${formatMoney(e.overtime_rate)}` : "";
         lines.push(e.worked
-          ? `• ${formatDateRu(e.work_date)} (+${formatMoney(e.earned)}${otPart}): ${e.description || "Рабочий день"}`
+          ? `• ${formatDateRu(e.work_date)} (+${formatMoney(e.earned)}${partialPart}${otPart}): ${e.description || "Рабочий день"}`
           : `• ${formatDateRu(e.work_date)} (не работал, 0 ${state.currency})${e.description ? `: ${e.description}` : ""}`);
       });
     }
