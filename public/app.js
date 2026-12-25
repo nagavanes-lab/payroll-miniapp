@@ -4,6 +4,12 @@
   if (tg) {
     tg.ready();
     tg.expand();
+    try {
+      if (typeof tg.disableVerticalSwipes === "function") tg.disableVerticalSwipes();
+      if (typeof tg.setHeaderColor === "function") tg.setHeaderColor("#0a1019");
+      if (typeof tg.setBackgroundColor === "function") tg.setBackgroundColor("#0a1019");
+      if (typeof tg.setBottomBarColor === "function") tg.setBottomBarColor("#0e1622");
+    } catch (_) {}
   }
 
   const SESSION_KEY = "zp_cf_session_token";
