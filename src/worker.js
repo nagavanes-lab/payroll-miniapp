@@ -123,6 +123,12 @@ async function ensureSchema(db) {
     await db.prepare("ALTER TABLE daily_entries ADD COLUMN worked_hours REAL NOT NULL DEFAULT 0").run();
   }
 
+  const allowedCols = await db.prepare("PRAGMA table_info(allowed_users)").all();
+  const allowedColNames = new Set((allowedCols.results || []).map((c) => c.name));
+  if (!allowedColNames.has("employee_id")) {
+    await db.prepare("ALTER TABLE allowed_users ADD COLUMN employee_id INTEGER").run();
+  }
+
   schemaReady = true;
 }
 
@@ -613,7 +619,9 @@ export default {
           status: "authenticated",
           user: tgUser,
           role: allowed.role,
+          employee_id: allowed.employee_id || null,
           is_admin: allowed.role === "owner" || allowed.role === "admin",
+          is_viewer: allowed.role === "viewer",
           currency: env.CURRENCY || "₽",
         });
       }
@@ -725,10 +733,12 @@ export default {
 
         const { results } = await env.DB.prepare(
           `SELECT
-             u.id, u.telegram_id, u.username, u.label, u.role, u.created_at,
+             u.id, u.telegram_id, u.username, u.label, u.role, u.employee_id, u.created_at,
+             e.name AS employee_name,
              (SELECT COUNT(*) FROM sessions s WHERE s.telegram_id = u.telegram_id AND s.expires_at > ?) AS active_sessions
            FROM allowed_users u
-           ORDER BY CASE u.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.id ASC`
+           LEFT JOIN employees e ON e.id = u.employee_id
+           ORDER BY CASE u.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'user' THEN 2 ELSE 3 END, u.id ASC`
         )
           .bind(Date.now())
           .all();
@@ -743,10 +753,14 @@ export default {
         const body = await request.json().catch(() => ({}));
         const rawTarget = String(body.identifier || "").trim();
         const label = String(body.label || "").trim();
-        const role = body.role === "admin" ? "admin" : "user";
+        const role = body.role === "admin" ? "admin" : (body.role === "viewer" ? "viewer" : "user");
+        const employeeId = role === "viewer" && body.employee_id ? Number(body.employee_id) : null;
 
         if (!rawTarget) {
           return jsonResp({ error: "Укажите @username или Telegram ID." }, 400);
+        }
+        if (role === "viewer" && !employeeId) {
+          return jsonResp({ error: "Выберите сотрудника, чей календарь будет видеть этот пользователь." }, 400);
         }
 
         let telegramId = null;
@@ -777,9 +791,9 @@ export default {
         }
 
         const res = await env.DB.prepare(
-          "INSERT INTO allowed_users (telegram_id, username, label, role) VALUES (?, ?, ?, ?)"
+          "INSERT INTO allowed_users (telegram_id, username, label, role, employee_id) VALUES (?, ?, ?, ?, ?)"
         )
-          .bind(telegramId, username, label, role)
+          .bind(telegramId, username, label, role, employeeId)
           .run();
 
         const created = await env.DB.prepare("SELECT * FROM allowed_users WHERE id = ?")
@@ -954,10 +968,136 @@ export default {
         });
       }
 
-      // ---------- Protected Payroll API ----------
+      // ---------- Read-Only Personal Calendar for Viewer ----------
+
+      if (path === "/api/my-calendar" && method === "GET") {
+        const auth = await authenticateApi(request, env, false);
+        if (auth.error) return auth.error;
+
+        const empId = Number(auth.allowed.employee_id || 0);
+        if (!empId) {
+          return jsonResp({ error: "Ваш аккаунт не привязан к карточке сотрудника. Обратитесь к руководителю." }, 400);
+        }
+        const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
+        if (!/^\d{4}-\d{2}$/.test(month)) {
+          return jsonResp({ error: "Неверный формат месяца (YYYY-MM)." }, 400);
+        }
+
+        const emp = await env.DB.prepare(
+          "SELECT id, name, position, daily_rate, overtime_rate, shift_hours FROM employees WHERE id = ?"
+        )
+          .bind(empId)
+          .first();
+        if (!emp) {
+          return jsonResp({ error: "Карточка сотрудника не найдена." }, 404);
+        }
+        const shiftHours = round2(emp.shift_hours || 8) || 8;
+
+        const [entriesRes, advRes, allEarnedRow, allAdvRow, payoutRow] = await Promise.all([
+          env.DB.prepare(
+            `SELECT id, employee_id, work_date, worked, daily_rate, worked_hours, overtime_hours, overtime_rate, description
+             FROM daily_entries
+             WHERE employee_id = ? AND substr(work_date, 1, 7) = ?
+             ORDER BY work_date ASC`
+          )
+            .bind(empId, month)
+            .all(),
+          env.DB.prepare(
+            `SELECT id, employee_id, advance_date, amount, comment
+             FROM advances
+             WHERE employee_id = ? AND substr(advance_date, 1, 7) = ?
+             ORDER BY advance_date DESC, id DESC`
+          )
+            .bind(empId, month)
+            .all(),
+          env.DB.prepare(
+            "SELECT COALESCE(SUM(daily_rate + (overtime_hours * overtime_rate)), 0) AS total FROM daily_entries WHERE employee_id = ? AND worked = 1"
+          )
+            .bind(empId)
+            .first(),
+          env.DB.prepare(
+            "SELECT COALESCE(SUM(amount), 0) AS total FROM advances WHERE employee_id = ?"
+          )
+            .bind(empId)
+            .first(),
+          env.DB.prepare("SELECT * FROM payouts WHERE employee_id = ? AND month = ?")
+            .bind(empId, month)
+            .first(),
+        ]);
+
+        const entries = (entriesRes.results || []).map((r) => {
+          const worked = Boolean(r.worked);
+          const rate = worked ? round2(r.daily_rate) : 0;
+          const wHours = worked ? (r.worked_hours && Number(r.worked_hours) > 0 ? round2(r.worked_hours) : shiftHours) : 0;
+          const otHours = worked ? round2(r.overtime_hours || 0) : 0;
+          const otRate = worked ? round2(r.overtime_rate || 0) : 0;
+          const otPay = round2(otHours * otRate);
+          return {
+            id: r.id,
+            work_date: r.work_date,
+            worked,
+            daily_rate: rate,
+            worked_hours: wHours,
+            shift_hours: shiftHours,
+            overtime_hours: otHours,
+            overtime_rate: otRate,
+            overtime_pay: otPay,
+            earned: round2(rate + otPay),
+            description: r.description || "",
+          };
+        });
+
+        const advances = (advRes.results || []).map((a) => ({
+          id: a.id,
+          advance_date: a.advance_date,
+          amount: round2(a.amount),
+          comment: a.comment || "",
+        }));
+
+        const worked_days = entries.filter((e) => e.worked).length;
+        const off_days = entries.filter((e) => !e.worked).length;
+        const overtime_hours_total = round2(entries.reduce((s, e) => s + e.overtime_hours, 0));
+        const overtime_pay_total = round2(entries.reduce((s, e) => s + e.overtime_pay, 0));
+        const earned_total = round2(entries.reduce((s, e) => s + e.earned, 0));
+        const advances_total = round2(advances.reduce((s, a) => s + a.amount, 0));
+        const balance = round2(earned_total - advances_total);
+        const all_time_balance = round2(
+          Number((allEarnedRow && allEarnedRow.total) || 0) - Number((allAdvRow && allAdvRow.total) || 0)
+        );
+
+        return jsonResp({
+          employee: {
+            id: emp.id,
+            name: emp.name,
+            position: emp.position,
+            daily_rate: round2(emp.daily_rate),
+            overtime_rate: round2(emp.overtime_rate || 0),
+            shift_hours: shiftHours,
+          },
+          month,
+          summary: {
+            worked_days,
+            off_days,
+            overtime_hours_total,
+            overtime_pay_total,
+            earned_total,
+            advances_total,
+            balance,
+            all_time_balance,
+            is_paid: Boolean(payoutRow),
+          },
+          entries,
+          advances,
+        });
+      }
+
+      // ---------- Protected Payroll API (только для owner / admin / user — НЕ для viewer) ----------
 
       const auth = await authenticateApi(request, env, false);
       if (auth.error) return auth.error;
+      if (auth.allowed.role === "viewer") {
+        return jsonResp({ error: "Доступ только для просмотра своего календаря." }, 403);
+      }
 
       // Employees
       if (path === "/api/employees" && method === "GET") {
