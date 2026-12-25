@@ -386,6 +386,64 @@
         }
       });
     });
+
+    renderDayGuests(sheet.guests || []);
+  }
+
+  function renderDayGuests(guests) {
+    const list = document.getElementById("dayGuestsList");
+    if (!guests.length) {
+      list.innerHTML = `<div class="empty-state" style="padding:16px;"><p style="margin:0;">Посторонних работников на этот день нет</p></div>`;
+      return;
+    }
+
+    list.innerHTML = guests
+      .map((g) => `
+        <div class="card card-clickable card-guest" data-edit-guest="${g.id}">
+          <div class="card-top">
+            <div>
+              <h3 class="card-title">${escapeHtml(g.name)} <span class="badge pill-warning">Разовый</span></h3>
+              <p class="card-sub">${g.is_paid ? "Оплачено ✓" : "К оплате"}</p>
+            </div>
+            <div class="card-amount text-success">+${formatMoney(g.daily_rate)}</div>
+          </div>
+          ${g.description ? `<p class="work-desc">${escapeHtml(g.description)}</p>` : ""}
+          <div class="card-footer">
+            <span class="badge ${g.is_paid ? "pill-success" : "pill-warning"}">${g.is_paid ? "Оплачено" : "Не оплачено"}</span>
+            <button
+              class="btn btn-sm ${g.is_paid ? "btn-ghost" : "btn-success"}"
+              type="button"
+              data-toggle-guest-paid="${g.id}"
+              data-next-paid="${g.is_paid ? "0" : "1"}"
+            >${g.is_paid ? "Снять оплату" : "Оплачено"}</button>
+          </div>
+        </div>
+      `)
+      .join("");
+
+    list.querySelectorAll("[data-edit-guest]").forEach((card) => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        const g = guests.find((x) => x.id === Number(card.dataset.editGuest));
+        if (g) openGuestModal(g);
+      });
+    });
+
+    list.querySelectorAll("[data-toggle-guest-paid]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          await api(`/api/guests/${btn.dataset.toggleGuestPaid}`, {
+            method: "PUT",
+            body: JSON.stringify({ is_paid: btn.dataset.nextPaid === "1" }),
+          });
+          haptic("medium");
+          await Promise.all([loadDaySheet(), loadPayroll()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
   }
 
   function renderPayroll() {
@@ -475,6 +533,31 @@
         }
       });
     });
+
+    // Разовые работники за месяц (отдельно от постоянного персонала)
+    const guests = data.guests || [];
+    const guestSec = document.getElementById("payrollGuestsSection");
+    if (!guests.length) {
+      guestSec.classList.add("hidden");
+    } else {
+      guestSec.classList.remove("hidden");
+      document.getElementById("payrollGuestsTotalBadge").textContent = formatMoney(t.guests_total || 0);
+      const gList = document.getElementById("payrollGuestsList");
+      gList.innerHTML = guests
+        .map((g) => `
+          <div class="card card-guest">
+            <div class="card-top">
+              <div>
+                <h3 class="card-title">${escapeHtml(g.name)}</h3>
+                <p class="card-sub">📅 ${formatDateRu(g.work_date)} • ${g.is_paid ? "Оплачено ✓" : "К оплате"}</p>
+              </div>
+              <div class="card-amount">${formatMoney(g.daily_rate)}</div>
+            </div>
+            ${g.description ? `<p class="work-desc">${escapeHtml(g.description)}</p>` : ""}
+          </div>
+        `)
+        .join("");
+    }
   }
 
   function renderAdvances() {
@@ -666,6 +749,19 @@
     showModal("advanceModal");
   }
 
+  function openGuestModal(guest = null) {
+    document.getElementById("guestModalTitle").textContent = guest ? "Редактировать разового работника" : "Разовый работник";
+    document.getElementById("guestModalSubtitle").textContent = `${formatDayLabel(guest ? guest.work_date : state.selectedDate)} • не попадает в персонал`;
+    document.getElementById("guestIdInput").value = guest ? guest.id : "";
+    document.getElementById("guestDateInput").value = guest ? guest.work_date : state.selectedDate;
+    document.getElementById("guestNameInput").value = guest ? guest.name : "";
+    document.getElementById("guestRateInput").value = guest ? guest.daily_rate : "";
+    document.getElementById("guestDescInput").value = guest ? guest.description : "";
+    document.getElementById("guestPaidInput").checked = guest ? Boolean(guest.is_paid) : false;
+    document.getElementById("guestDeleteBtn").classList.toggle("hidden", !guest);
+    showModal("guestModal");
+  }
+
   function openDetailModal(item) {
     state.detailItem = item;
     document.getElementById("detailTitle").textContent = item.name;
@@ -746,6 +842,12 @@
       lines.push(`${icon} ${item.name}: баланс ${formatMoney(item.balance)} (раб. дн.: ${item.worked_days}, начислено ${formatMoney(item.earned_total)}, авансы ${formatMoney(item.advances_total)})`);
     });
     lines.push("", `Начислено всего: ${formatMoney(t.earned_total)}`, `Авансы всего: ${formatMoney(t.advances_total)}`, `Итого баланс: ${formatMoney(t.balance_total)}`);
+    if (state.payroll.guests && state.payroll.guests.length) {
+      lines.push("", `Разовые работники (${state.payroll.guests.length}): ${formatMoney(t.guests_total || 0)}`);
+      state.payroll.guests.forEach((g) => {
+        lines.push(`• ${formatDateRu(g.work_date)} ${g.name} — ${formatMoney(g.daily_rate)}${g.description ? ` (${g.description})` : ""}`);
+      });
+    }
     return lines.join("\n");
   }
 
@@ -1071,18 +1173,80 @@
       }
     });
 
+    document.getElementById("addGuestBtn").addEventListener("click", () => {
+      haptic("light");
+      openGuestModal();
+    });
+
+    document.getElementById("guestForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const id = document.getElementById("guestIdInput").value;
+      const payload = {
+        work_date: document.getElementById("guestDateInput").value,
+        name: document.getElementById("guestNameInput").value.trim(),
+        daily_rate: Number(document.getElementById("guestRateInput").value || 0),
+        description: document.getElementById("guestDescInput").value.trim(),
+        is_paid: document.getElementById("guestPaidInput").checked,
+      };
+      try {
+        if (id) {
+          await api(`/api/guests/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+          showToast("Запись обновлена");
+        } else {
+          await api("/api/guests", { method: "POST", body: JSON.stringify(payload) });
+          showToast("Разовый работник добавлен на день");
+        }
+        haptic("medium");
+        closeModal("guestModal");
+        await Promise.all([loadDaySheet(), loadPayroll()]);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("guestDeleteBtn").addEventListener("click", async () => {
+      const id = document.getElementById("guestIdInput").value;
+      if (!id) return;
+      try {
+        await api(`/api/guests/${id}`, { method: "DELETE" });
+        haptic("medium");
+        showToast("Запись удалена");
+        closeModal("guestModal");
+        await Promise.all([loadDaySheet(), loadPayroll()]);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
     document.getElementById("setupWebhookBtn").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
+      const statusEl = document.getElementById("webhookStatus");
       btn.disabled = true;
+      statusEl.classList.add("hidden");
       try {
         const res = await api("/api/admin/setup-webhook", { method: "POST" });
-        if (res.webhook && res.webhook.ok) {
+        const whOk = res.webhook && res.webhook.ok;
+        const menuOk = res.menu_button && res.menu_button.ok;
+        if (whOk && menuOk) {
           haptic("medium");
           showToast("Бот и кнопка меню успешно подключены!");
+          statusEl.textContent = "✅ Бот и кнопка меню подключены (" + res.url + ")";
+          statusEl.className = "card-sub text-success";
         } else {
-          showToast("Ошибка настройки webhook: " + JSON.stringify(res.webhook));
+          const whErr = res.webhook && !res.webhook.ok ? (res.webhook.description || JSON.stringify(res.webhook)) : "OK";
+          const menuErr = res.menu_button && !res.menu_button.ok ? (res.menu_button.description || JSON.stringify(res.menu_button)) : "OK";
+          statusEl.textContent = `Webhook: ${whErr} | Menu: ${menuErr}`;
+          statusEl.className = "card-sub text-danger";
+          showToast("Ошибка настройки — подробности под кнопкой");
         }
       } catch (err) {
+        statusEl.textContent = "Ошибка: " + err.message;
+        statusEl.className = "card-sub text-danger";
         showToast(err.message);
       } finally {
         btn.disabled = false;
