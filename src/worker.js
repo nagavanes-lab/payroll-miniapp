@@ -681,6 +681,123 @@ export default {
         return jsonResp({ webhook: whRes, menu_button: menuRes, url: webhookUrl });
       }
 
+      // Импорт старых данных из Telegram CloudStorage в D1
+      if (path === "/api/admin/import-cloud" && method === "POST") {
+        const auth = await authenticateApi(request, env, true);
+        if (auth.error) return auth.error;
+
+        const body = await request.json().catch(() => ({}));
+        const oldEmps = Array.isArray(body.employees) ? body.employees : [];
+        const daysByMonth = body.daysByMonth || {};
+        const advancesByMonth = body.advancesByMonth || {};
+        const payoutsMap = body.payouts || {};
+
+        if (!oldEmps.length) {
+          return jsonResp({ error: "В облаке Telegram не найдено сохранённых сотрудников." }, 400);
+        }
+
+        const existingEmpsRes = await env.DB.prepare("SELECT id, name FROM employees").all();
+        const existingByName = new Map(
+          (existingEmpsRes.results || []).map((e) => [String(e.name).trim().toLowerCase(), e.id])
+        );
+
+        const idMap = new Map();
+        let importedEmps = 0;
+        for (const emp of oldEmps) {
+          const cleanName = String(emp.name || "").trim();
+          if (!cleanName) continue;
+          const key = cleanName.toLowerCase();
+          if (existingByName.has(key)) {
+            idMap.set(Number(emp.id), existingByName.get(key));
+          } else {
+            const res = await env.DB.prepare(
+              "INSERT INTO employees (name, position, daily_rate, note, is_active) VALUES (?, ?, ?, ?, ?)"
+            )
+              .bind(
+                cleanName,
+                String(emp.position || "").trim(),
+                round2(emp.daily_rate || 0),
+                String(emp.note || "").trim(),
+                emp.is_active === false ? 0 : 1
+              )
+              .run();
+            const newId = res.meta.last_row_id;
+            idMap.set(Number(emp.id), newId);
+            existingByName.set(key, newId);
+            importedEmps++;
+          }
+        }
+
+        let importedDays = 0;
+        for (const dayMap of Object.values(daysByMonth)) {
+          if (!dayMap || typeof dayMap !== "object") continue;
+          for (const entry of Object.values(dayMap)) {
+            const newEmpId = idMap.get(Number(entry.employee_id));
+            if (!newEmpId || !entry.work_date) continue;
+            await env.DB.prepare(
+              `INSERT INTO daily_entries (employee_id, work_date, worked, daily_rate, description, updated_at)
+               VALUES (?, ?, ?, ?, ?, datetime('now'))
+               ON CONFLICT(employee_id, work_date) DO UPDATE SET
+                 worked = excluded.worked,
+                 daily_rate = excluded.daily_rate,
+                 description = excluded.description`
+            )
+              .bind(
+                newEmpId,
+                String(entry.work_date),
+                entry.worked ? 1 : 0,
+                round2(entry.daily_rate || 0),
+                String(entry.description || "").trim()
+              )
+              .run();
+            importedDays++;
+          }
+        }
+
+        let importedAdvs = 0;
+        for (const advList of Object.values(advancesByMonth)) {
+          if (!Array.isArray(advList)) continue;
+          for (const a of advList) {
+            const newEmpId = idMap.get(Number(a.employee_id));
+            const amt = round2(a.amount || 0);
+            if (!newEmpId || amt <= 0 || !a.advance_date) continue;
+            // Избегаем дублей при повторном нажатии
+            const dup = await env.DB.prepare(
+              "SELECT id FROM advances WHERE employee_id = ? AND advance_date = ? AND amount = ? AND comment = ? LIMIT 1"
+            )
+              .bind(newEmpId, String(a.advance_date), amt, String(a.comment || "").trim())
+              .first();
+            if (!dup) {
+              await env.DB.prepare(
+                "INSERT INTO advances (employee_id, advance_date, amount, comment) VALUES (?, ?, ?, ?)"
+              )
+                .bind(newEmpId, String(a.advance_date), amt, String(a.comment || "").trim())
+                .run();
+              importedAdvs++;
+            }
+          }
+        }
+
+        for (const p of Object.values(payoutsMap)) {
+          if (!p || !p.month) continue;
+          const newEmpId = idMap.get(Number(p.employee_id));
+          if (!newEmpId) continue;
+          await env.DB.prepare(
+            `INSERT INTO payouts (employee_id, month, paid_at) VALUES (?, ?, ?)
+             ON CONFLICT(employee_id, month) DO NOTHING`
+          )
+            .bind(newEmpId, String(p.month), String(p.paid_at || new Date().toISOString().slice(0, 16)))
+            .run();
+        }
+
+        return jsonResp({
+          imported: true,
+          employees: importedEmps,
+          days: importedDays,
+          advances: importedAdvs,
+        });
+      }
+
       // ---------- Protected Payroll API ----------
 
       const auth = await authenticateApi(request, env, false);
