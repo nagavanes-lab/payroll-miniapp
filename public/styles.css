@@ -230,6 +230,30 @@ body {
   border: none;
 }
 
+.mini-stat-danger {
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+  color: #ffffff;
+  border: none;
+}
+
+.mini-stat-danger .mini-stat-label {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.modal-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
 .mini-stat-label {
   font-size: 11px;
   color: var(--hint);
@@ -264,6 +288,18 @@ body {
   background: linear-gradient(135deg, var(--accent), #1b6ab0);
   color: #ffffff;
   border: none;
+}
+
+.summary-card-danger {
+  grid-column: 1 / -1;
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+  color: #ffffff;
+  border: none;
+}
+
+.summary-card-danger .summary-label,
+.summary-card-danger .summary-meta {
+  color: rgba(255, 255, 255, 0.88);
 }
 
 .summary-card-accent .summary-label,
@@ -363,13 +399,23 @@ body {
   gap: 5px;
 }
 
+.day-stats .mini-stat {
+  text-align: center;
+  align-items: center;
+}
+
+.cal-stats-grid .mini-stat {
+  text-align: center;
+  align-items: center;
+}
+
 .cal-cell {
   border: 1px solid var(--border);
   background: var(--card);
   color: var(--text);
   border-radius: 10px;
-  min-height: 52px;
-  padding: 5px 2px;
+  min-height: 54px;
+  padding: 4px 2px;
   display: flex;
   flex-direction: column;
   align-items: center;
