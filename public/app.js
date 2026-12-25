@@ -23,6 +23,12 @@
     detailItem: null,
     advanceFilterEmployee: "",
     dayModalWorked: true,
+    empCal: {
+      employeeId: null,
+      month: currentMonthStr(),
+      mode: "quick", // "quick" | "edit"
+      data: null,
+    },
   };
 
   const MONTHS_RU = [
@@ -633,14 +639,27 @@
             <div class="card-amount">${formatMoney(emp.daily_rate)}<div class="card-sub">в день</div></div>
           </div>
           ${emp.note ? `<p class="work-desc text-hint">${escapeHtml(emp.note)}</p>` : ""}
+          <div class="card-footer">
+            <span class="card-sub">Нажмите для редактирования</span>
+            <button class="btn btn-sm btn-primary" type="button" data-open-cal="${emp.id}">📅 Календарь дней</button>
+          </div>
         </div>
       `)
       .join("");
 
     list.querySelectorAll("[data-edit-emp]").forEach((card) => {
-      card.addEventListener("click", () => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("[data-open-cal]")) return;
         const emp = state.employees.find((x) => x.id === Number(card.dataset.editEmp));
         if (emp) openEmployeeModal(emp);
+      });
+    });
+
+    list.querySelectorAll("[data-open-cal]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        haptic("light");
+        openEmployeeCalendar(Number(btn.dataset.openCal), state.month);
       });
     });
   }
@@ -713,11 +732,171 @@
     document.getElementById("dayDescLabel").textContent = worked ? "Какую работу выполнял" : "Причина (необязательно)";
   }
 
-  function openDayEntryModal(item, forceWorked = null) {
+  function formatCompactAmt(val) {
+    const n = Number(val || 0);
+    if (n >= 1000 && n % 1000 === 0) return `${n / 1000}т`;
+    return String(n);
+  }
+
+  function setCalMode(mode) {
+    state.empCal.mode = mode;
+    document.getElementById("calModeQuickBtn").classList.toggle("active-worked", mode === "quick");
+    document.getElementById("calModeEditBtn").classList.toggle("active-worked", mode === "edit");
+    document.getElementById("empCalHint").textContent =
+      mode === "quick"
+        ? "Нажимайте на числа: 1-й раз — работал, 2-й — не работал, 3-й — снять"
+        : "Нажмите на любое число, чтобы задать свою сумму и описание работы за этот день";
+  }
+
+  async function loadEmployeeCalendar() {
+    const { employeeId, month } = state.empCal;
+    if (!employeeId) return;
+    document.getElementById("empCalMonthLabel").textContent = formatMonthLabel(month);
+    const data = await api(
+      `/api/employee-month?employee_id=${encodeURIComponent(employeeId)}&month=${encodeURIComponent(month)}`
+    );
+    state.empCal.data = data;
+    renderEmployeeCalendar();
+  }
+
+  async function openEmployeeCalendar(employeeId, monthStr = state.month) {
+    state.empCal.employeeId = Number(employeeId);
+    state.empCal.month = monthStr;
+    setCalMode(state.empCal.mode || "quick");
+    showModal("empCalModal");
+    try {
+      await loadEmployeeCalendar();
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderEmployeeCalendar() {
+    const data = state.empCal.data;
+    if (!data) return;
+    const emp = data.employee;
+    const s = data.summary;
+
+    document.getElementById("empCalTitle").textContent = emp.name;
+    document.getElementById("empCalSubtitle").textContent =
+      `${emp.position ? `${emp.position} • ` : ""}базовая ставка ${formatMoney(emp.daily_rate)}/день`;
+    document.getElementById("empCalWorked").textContent = `${s.worked_days} дн.`;
+    document.getElementById("empCalOff").textContent = `${s.off_days} дн.`;
+    document.getElementById("empCalEarned").textContent = formatMoney(s.earned_total);
+
+    const entriesByDate = {};
+    (data.entries || []).forEach((e) => {
+      entriesByDate[e.work_date] = e;
+    });
+
+    const [y, m] = data.month.split("-").map(Number);
+    const firstDow = new Date(y, m - 1, 1).getDay(); // 0=Sun..6=Sat
+    const offset = (firstDow + 6) % 7; // Mon=0..Sun=6
+    const daysInMonth = new Date(y, m, 0).getDate();
+    const today = todayStr();
+
+    const cells = [];
+    for (let i = 0; i < offset; i++) {
+      cells.push(`<div class="cal-cell cal-cell-empty"></div>`);
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = `${y}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      const entry = entriesByDate[iso] || null;
+      const cls = ["cal-cell"];
+      if (iso === today) cls.push("cal-cell-today");
+
+      let amtText = "";
+      if (entry) {
+        if (entry.worked) {
+          cls.push("cal-cell-worked");
+          const customMark = Number(entry.daily_rate) !== Number(emp.daily_rate) ? "*" : "";
+          amtText = `${formatCompactAmt(entry.daily_rate)}${customMark}`;
+        } else {
+          cls.push("cal-cell-off");
+          amtText = "вых";
+        }
+      }
+
+      cells.push(`
+        <button class="${cls.join(" ")}" type="button" data-cal-date="${iso}">
+          <span class="cal-day-num">${day}</span>
+          <span class="cal-day-amt">${escapeHtml(amtText)}</span>
+        </button>
+      `);
+    }
+
+    const grid = document.getElementById("empCalGrid");
+    grid.innerHTML = cells.join("");
+
+    grid.querySelectorAll("[data-cal-date]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const iso = btn.dataset.calDate;
+        const entry = entriesByDate[iso] || null;
+
+        if (state.empCal.mode === "edit") {
+          openDayEntryModal(
+            {
+              employee_id: emp.id,
+              name: emp.name,
+              default_rate: emp.daily_rate,
+              status: !entry ? "unmarked" : (entry.worked ? "worked" : "off"),
+              daily_rate: entry && entry.worked ? entry.daily_rate : emp.daily_rate,
+              description: entry ? entry.description : "",
+            },
+            null,
+            iso
+          );
+          return;
+        }
+
+        // Режим 1 тап: пусто -> работал (базовая ставка) -> не работал (0) -> пусто
+        btn.disabled = true;
+        try {
+          if (!entry) {
+            await api("/api/day", {
+              method: "PUT",
+              body: JSON.stringify({
+                employee_id: emp.id,
+                work_date: iso,
+                worked: true,
+                daily_rate: emp.daily_rate,
+                description: "",
+              }),
+            });
+          } else if (entry.worked) {
+            await api("/api/day", {
+              method: "PUT",
+              body: JSON.stringify({
+                employee_id: emp.id,
+                work_date: iso,
+                worked: false,
+                daily_rate: 0,
+                description: entry.description || "Не работал",
+              }),
+            });
+          } else {
+            await api(`/api/day?employee_id=${encodeURIComponent(emp.id)}&date=${encodeURIComponent(iso)}`, {
+              method: "DELETE",
+            });
+          }
+          haptic("light");
+          await Promise.all([loadEmployeeCalendar(), loadDaySheet(), loadPayroll()]);
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  function openDayEntryModal(item, forceWorked = null, customDate = null) {
+    const targetDate = customDate || state.selectedDate;
     document.getElementById("dayEntryTitle").textContent = item.name;
-    document.getElementById("dayEntrySubtitle").textContent = formatDayLabel(state.selectedDate);
+    document.getElementById("dayEntrySubtitle").textContent = formatDayLabel(targetDate);
     document.getElementById("dayEntryEmpId").value = String(item.employee_id);
-    document.getElementById("dayEntryDate").value = state.selectedDate;
+    document.getElementById("dayEntryDate").value = targetDate;
     setDayModalStatus(forceWorked !== null ? forceWorked : item.status !== "off");
     document.getElementById("dayEntryRate").value = String(item.status === "worked" ? item.daily_rate : item.default_rate);
     document.getElementById("dayEntryDesc").value = item.description || "";
@@ -1039,7 +1218,11 @@
         haptic("medium");
         showToast(state.dayModalWorked ? "Рабочий день сохранён" : "Нерабочий день отмечен");
         closeModal("dayEntryModal");
-        await Promise.all([loadDaySheet(), loadPayroll()]);
+        const tasks = [loadDaySheet(), loadPayroll()];
+        if (!document.getElementById("empCalModal").classList.contains("hidden")) {
+          tasks.push(loadEmployeeCalendar());
+        }
+        await Promise.all(tasks);
       } catch (err) {
         showToast(err.message);
       } finally {
@@ -1055,7 +1238,11 @@
         await api(`/api/day?employee_id=${encodeURIComponent(empId)}&date=${encodeURIComponent(d)}`, { method: "DELETE" });
         showToast("Отметка дня снята");
         closeModal("dayEntryModal");
-        await Promise.all([loadDaySheet(), loadPayroll()]);
+        const tasks = [loadDaySheet(), loadPayroll()];
+        if (!document.getElementById("empCalModal").classList.contains("hidden")) {
+          tasks.push(loadEmployeeCalendar());
+        }
+        await Promise.all(tasks);
       } catch (err) {
         showToast(err.message);
       }
@@ -1175,6 +1362,11 @@
     });
 
     // Detail modal
+    document.getElementById("detailCalBtn").addEventListener("click", () => {
+      const empId = state.detailItem ? state.detailItem.employee_id : null;
+      closeModal("detailModal");
+      if (empId) openEmployeeCalendar(empId, state.month);
+    });
     document.getElementById("detailCopyBtn").addEventListener("click", () => {
       if (state.detailItem) copyText(buildEmployeeReport(state.detailItem));
     });
@@ -1182,6 +1374,20 @@
       const empId = state.detailItem ? state.detailItem.employee_id : null;
       closeModal("detailModal");
       openAdvanceModal(null, empId);
+    });
+
+    // Employee Month Calendar controls
+    document.getElementById("calModeQuickBtn").addEventListener("click", () => setCalMode("quick"));
+    document.getElementById("calModeEditBtn").addEventListener("click", () => setCalMode("edit"));
+    document.getElementById("empCalPrevMonth").addEventListener("click", async () => {
+      haptic("light");
+      state.empCal.month = shiftMonth(state.empCal.month, -1);
+      await loadEmployeeCalendar();
+    });
+    document.getElementById("empCalNextMonth").addEventListener("click", async () => {
+      haptic("light");
+      state.empCal.month = shiftMonth(state.empCal.month, 1);
+      await loadEmployeeCalendar();
     });
 
     // Admin panel events
