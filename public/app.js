@@ -327,7 +327,10 @@
         let statusBadge = `<span class="badge pill-muted">Не отмечен</span>`;
         if (item.status === "worked") {
           cardCls += " card-worked";
-          statusBadge = `<span class="badge pill-success">+${formatMoney(item.daily_rate)}</span>`;
+          const otTag = item.overtime_hours > 0
+            ? ` • ⏱ +${item.overtime_hours}ч`
+            : "";
+          statusBadge = `<span class="badge pill-success">+${formatMoney(item.earned)}${otTag}</span>`;
         } else if (item.status === "off") {
           cardCls += " card-off";
           statusBadge = `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`;
@@ -501,6 +504,7 @@
             </div>
             <div class="card-breakdown">
               <span>Начислено: <b>${formatMoney(item.earned_total)}</b></span>
+              ${item.overtime_hours_total > 0 ? `<span>Переработка: <b>+${formatMoney(item.overtime_pay_total)} (${item.overtime_hours_total} ч)</b></span>` : ""}
               <span>Авансы: <b class="${item.advances_total > 0 ? "text-danger" : ""}">${item.advances_total > 0 ? `−${formatMoney(item.advances_total)}` : formatMoney(0)}</b></span>
               ${allTimeNote}
             </div>
@@ -634,7 +638,7 @@
           <div class="card-top">
             <div>
               <h3 class="card-title">${escapeHtml(emp.name)}</h3>
-              <p class="card-sub">${escapeHtml(emp.position || "Сотрудник")}</p>
+              <p class="card-sub">${escapeHtml(emp.position || "Сотрудник")}${Number(emp.overtime_rate) > 0 ? ` • перераб. ${formatMoney(emp.overtime_rate)}/ч` : ""}</p>
             </div>
             <div class="card-amount">${formatMoney(emp.daily_rate)}<div class="card-sub">в день</div></div>
           </div>
@@ -724,12 +728,37 @@
   function showModal(id) { document.getElementById(id).classList.remove("hidden"); }
   function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
 
+  function updateDayCalcPreview() {
+    const el = document.getElementById("dayCalcPreview");
+    if (!el) return;
+    if (!state.dayModalWorked) {
+      el.textContent = "Итого за день: 0 " + state.currency;
+      return;
+    }
+    const base = parseAmount(document.getElementById("dayEntryRate").value);
+    const hrs = parseAmount(document.getElementById("dayOvertimeHours").value);
+    const otRate = parseAmount(document.getElementById("dayOvertimeRate").value);
+    const safeBase = Number.isNaN(base) ? 0 : Math.max(0, base);
+    const safeHrs = Number.isNaN(hrs) ? 0 : Math.max(0, hrs);
+    const safeOtRate = Number.isNaN(otRate) ? 0 : Math.max(0, otRate);
+    const otPay = Math.round(safeHrs * safeOtRate * 100) / 100;
+    const total = Math.round((safeBase + otPay) * 100) / 100;
+
+    if (safeHrs > 0) {
+      el.textContent = `Итого за день: ${formatMoney(total)} (переработка +${formatMoney(otPay)})`;
+    } else {
+      el.textContent = `Итого за день: ${formatMoney(total)}`;
+    }
+  }
+
   function setDayModalStatus(worked) {
     state.dayModalWorked = worked;
     document.getElementById("statusWorkedBtn").classList.toggle("active-worked", worked);
     document.getElementById("statusOffBtn").classList.toggle("active-off", !worked);
     document.getElementById("dayRateField").classList.toggle("hidden", !worked);
+    document.getElementById("dayOvertimeBox").classList.toggle("hidden", !worked);
     document.getElementById("dayDescLabel").textContent = worked ? "Какую работу выполнял" : "Причина (необязательно)";
+    updateDayCalcPreview();
   }
 
   function formatCompactAmt(val) {
@@ -810,8 +839,8 @@
       if (entry) {
         if (entry.worked) {
           cls.push("cal-cell-worked");
-          const customMark = Number(entry.daily_rate) !== Number(emp.daily_rate) ? "*" : "";
-          amtText = `${formatCompactAmt(entry.daily_rate)}${customMark}`;
+          const hasCustom = Number(entry.daily_rate) !== Number(emp.daily_rate) || Number(entry.overtime_hours) > 0;
+          amtText = `${formatCompactAmt(entry.earned)}${hasCustom ? "*" : ""}`;
         } else {
           cls.push("cal-cell-off");
           amtText = "вых";
@@ -840,8 +869,11 @@
               employee_id: emp.id,
               name: emp.name,
               default_rate: emp.daily_rate,
+              default_overtime_rate: emp.overtime_rate || 0,
               status: !entry ? "unmarked" : (entry.worked ? "worked" : "off"),
               daily_rate: entry && entry.worked ? entry.daily_rate : emp.daily_rate,
+              overtime_hours: entry && entry.worked ? (entry.overtime_hours || 0) : 0,
+              overtime_rate: entry && entry.worked && entry.overtime_rate ? entry.overtime_rate : (emp.overtime_rate || 0),
               description: entry ? entry.description : "",
             },
             null,
@@ -897,10 +929,15 @@
     document.getElementById("dayEntrySubtitle").textContent = formatDayLabel(targetDate);
     document.getElementById("dayEntryEmpId").value = String(item.employee_id);
     document.getElementById("dayEntryDate").value = targetDate;
-    setDayModalStatus(forceWorked !== null ? forceWorked : item.status !== "off");
     document.getElementById("dayEntryRate").value = String(item.status === "worked" ? item.daily_rate : item.default_rate);
+    document.getElementById("dayOvertimeHours").value = String(item.status === "worked" ? (item.overtime_hours || 0) : 0);
+    const otRateVal = item.status === "worked" && item.overtime_rate
+      ? item.overtime_rate
+      : (item.default_overtime_rate || 0);
+    document.getElementById("dayOvertimeRate").value = String(otRateVal);
     document.getElementById("dayEntryDesc").value = item.description || "";
     document.getElementById("dayEntryClearBtn").classList.toggle("hidden", item.status === "unmarked");
+    setDayModalStatus(forceWorked !== null ? forceWorked : item.status !== "off");
     showModal("dayEntryModal");
   }
 
@@ -910,6 +947,7 @@
     document.getElementById("empNameInput").value = emp ? emp.name : "";
     document.getElementById("empPositionInput").value = emp ? emp.position : "";
     document.getElementById("empRateInput").value = emp ? emp.daily_rate : "";
+    document.getElementById("empOvertimeRateInput").value = emp ? (emp.overtime_rate || 0) : "";
     document.getElementById("empNoteInput").value = emp ? emp.note : "";
     document.getElementById("empDeleteBtn").classList.toggle("hidden", !emp);
     showModal("employeeModal");
@@ -960,7 +998,10 @@
           <div class="card ${e.worked ? "card-worked" : "card-off"}">
             <div class="card-top">
               <span class="card-sub"><b>${formatDateRu(e.work_date)}</b></span>
-              ${e.worked ? `<span class="badge pill-success">+${formatMoney(e.daily_rate)}</span>` : `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`}
+              ${e.worked
+                ? `<span class="badge pill-success">+${formatMoney(e.earned)}${e.overtime_hours > 0 ? ` (⏱ +${e.overtime_hours}ч)` : ""}</span>`
+                : `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`
+              }
             </div>
             ${e.description ? `<p class="work-desc">${escapeHtml(e.description)}</p>` : ""}
           </div>
@@ -1013,8 +1054,9 @@
     if (item.entries.length) {
       lines.push("", "По дням:");
       item.entries.forEach((e) => {
+        const otPart = e.overtime_hours > 0 ? `, перераб. ${e.overtime_hours} ч × ${formatMoney(e.overtime_rate)}` : "";
         lines.push(e.worked
-          ? `• ${formatDateRu(e.work_date)} (+${formatMoney(e.daily_rate)}): ${e.description || "Рабочий день"}`
+          ? `• ${formatDateRu(e.work_date)} (+${formatMoney(e.earned)}${otPart}): ${e.description || "Рабочий день"}`
           : `• ${formatDateRu(e.work_date)} (не работал, 0 ${state.currency})${e.description ? `: ${e.description}` : ""}`);
       });
     }
@@ -1190,6 +1232,9 @@
 
     document.getElementById("statusWorkedBtn").addEventListener("click", () => setDayModalStatus(true));
     document.getElementById("statusOffBtn").addEventListener("click", () => setDayModalStatus(false));
+    ["dayEntryRate", "dayOvertimeHours", "dayOvertimeRate"].forEach((id) => {
+      document.getElementById(id).addEventListener("input", updateDayCalcPreview);
+    });
 
     // Day entry form
     document.getElementById("dayEntryForm").addEventListener("submit", async (e) => {
@@ -1197,8 +1242,17 @@
       const btn = e.target.querySelector('button[type="submit"]');
       if (btn.disabled) return;
       const rateVal = state.dayModalWorked ? parseAmount(document.getElementById("dayEntryRate").value) : 0;
+      const otHoursRaw = document.getElementById("dayOvertimeHours").value.trim();
+      const otRateRaw = document.getElementById("dayOvertimeRate").value.trim();
+      const otHours = state.dayModalWorked && otHoursRaw !== "" ? parseAmount(otHoursRaw) : 0;
+      const otRate = state.dayModalWorked && otRateRaw !== "" ? parseAmount(otRateRaw) : 0;
+
       if (state.dayModalWorked && (Number.isNaN(rateVal) || rateVal < 0)) {
         showToast("Введите корректную сумму ставки (например, 5000)");
+        return;
+      }
+      if (state.dayModalWorked && (Number.isNaN(otHours) || otHours < 0 || Number.isNaN(otRate) || otRate < 0)) {
+        showToast("Проверьте часы и ставку переработки");
         return;
       }
       const origText = btn.textContent;
@@ -1212,6 +1266,8 @@
             work_date: document.getElementById("dayEntryDate").value,
             worked: state.dayModalWorked,
             daily_rate: rateVal,
+            overtime_hours: otHours,
+            overtime_rate: otRate,
             description: document.getElementById("dayEntryDesc").value.trim(),
           }),
         });
@@ -1255,12 +1311,14 @@
       if (btn.disabled) return;
       const empName = document.getElementById("empNameInput").value.trim();
       const empRate = parseAmount(document.getElementById("empRateInput").value);
+      const empOtRaw = document.getElementById("empOvertimeRateInput").value.trim();
+      const empOtRate = empOtRaw !== "" ? parseAmount(empOtRaw) : 0;
       if (!empName) {
         showToast("Укажите имя сотрудника");
         return;
       }
-      if (Number.isNaN(empRate) || empRate < 0) {
-        showToast("Введите корректную дневную ставку (например, 5000)");
+      if (Number.isNaN(empRate) || empRate < 0 || Number.isNaN(empOtRate) || empOtRate < 0) {
+        showToast("Введите корректную ставку (например, 5000)");
         return;
       }
       const origText = btn.textContent;
@@ -1271,6 +1329,7 @@
         name: empName,
         position: document.getElementById("empPositionInput").value.trim(),
         daily_rate: empRate,
+        overtime_rate: empOtRate,
         note: document.getElementById("empNoteInput").value.trim(),
       };
       try {
