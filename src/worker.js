@@ -1118,16 +1118,26 @@ export default {
           .first();
         if (!emp) return jsonResp({ error: "Сотрудник не найден." }, 404);
 
-        const { results } = await env.DB.prepare(
-          `SELECT id, employee_id, work_date, worked, daily_rate, overtime_hours, overtime_rate, description
-           FROM daily_entries
-           WHERE employee_id = ? AND substr(work_date, 1, 7) = ?
-           ORDER BY work_date ASC`
-        )
-          .bind(empId, month)
-          .all();
+        const [entriesRes, advRes] = await Promise.all([
+          env.DB.prepare(
+            `SELECT id, employee_id, work_date, worked, daily_rate, overtime_hours, overtime_rate, description
+             FROM daily_entries
+             WHERE employee_id = ? AND substr(work_date, 1, 7) = ?
+             ORDER BY work_date ASC`
+          )
+            .bind(empId, month)
+            .all(),
+          env.DB.prepare(
+            `SELECT id, employee_id, advance_date, amount, comment
+             FROM advances
+             WHERE employee_id = ? AND substr(advance_date, 1, 7) = ?
+             ORDER BY advance_date DESC, id DESC`
+          )
+            .bind(empId, month)
+            .all(),
+        ]);
 
-        const entries = (results || []).map((r) => {
+        const entries = (entriesRes.results || []).map((r) => {
           const worked = Boolean(r.worked);
           const rate = worked ? round2(r.daily_rate) : 0;
           const otHours = worked ? round2(r.overtime_hours || 0) : 0;
@@ -1147,9 +1157,19 @@ export default {
           };
         });
 
+        const advances = (advRes.results || []).map((a) => ({
+          id: a.id,
+          employee_id: a.employee_id,
+          advance_date: a.advance_date,
+          amount: round2(a.amount),
+          comment: a.comment || "",
+        }));
+
         const worked_days = entries.filter((e) => e.worked).length;
         const off_days = entries.filter((e) => !e.worked).length;
         const earned_total = round2(entries.reduce((s, e) => s + e.earned, 0));
+        const advances_total = round2(advances.reduce((s, a) => s + a.amount, 0));
+        const balance = round2(earned_total - advances_total);
 
         return jsonResp({
           employee: {
@@ -1160,8 +1180,9 @@ export default {
             overtime_rate: round2(emp.overtime_rate || 0),
           },
           month,
-          summary: { worked_days, off_days, earned_total },
+          summary: { worked_days, off_days, earned_total, advances_total, balance },
           entries,
+          advances,
         });
       }
 
