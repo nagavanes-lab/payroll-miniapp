@@ -100,6 +100,23 @@ async function ensureSchema(db) {
     `CREATE INDEX IF NOT EXISTS idx_allowed_uname ON allowed_users(username)`,
   ];
   await db.batch(statements.map((sql) => db.prepare(sql)));
+
+  // Мягкая миграция колонок переработки (не затрагивает существующие данные)
+  const empCols = await db.prepare("PRAGMA table_info(employees)").all();
+  const empColNames = new Set((empCols.results || []).map((c) => c.name));
+  if (!empColNames.has("overtime_rate")) {
+    await db.prepare("ALTER TABLE employees ADD COLUMN overtime_rate REAL NOT NULL DEFAULT 0").run();
+  }
+
+  const dayCols = await db.prepare("PRAGMA table_info(daily_entries)").all();
+  const dayColNames = new Set((dayCols.results || []).map((c) => c.name));
+  if (!dayColNames.has("overtime_hours")) {
+    await db.prepare("ALTER TABLE daily_entries ADD COLUMN overtime_hours REAL NOT NULL DEFAULT 0").run();
+  }
+  if (!dayColNames.has("overtime_rate")) {
+    await db.prepare("ALTER TABLE daily_entries ADD COLUMN overtime_rate REAL NOT NULL DEFAULT 0").run();
+  }
+
   schemaReady = true;
 }
 
@@ -811,7 +828,7 @@ export default {
       // Employees
       if (path === "/api/employees" && method === "GET") {
         const { results } = await env.DB.prepare(
-          "SELECT id, name, position, daily_rate, note, is_active, created_at FROM employees ORDER BY name COLLATE NOCASE ASC"
+          "SELECT id, name, position, daily_rate, overtime_rate, note, is_active, created_at FROM employees ORDER BY name COLLATE NOCASE ASC"
         ).all();
         return jsonResp({ items: results || [] });
       }
@@ -821,11 +838,12 @@ export default {
         const name = String(body.name || "").trim();
         if (!name) return jsonResp({ error: "Укажите имя сотрудника." }, 400);
         const dailyRate = round2(body.daily_rate || 0);
-        if (dailyRate < 0) return jsonResp({ error: "Дневная ставка не может быть отрицательной." }, 400);
+        const overtimeRate = round2(body.overtime_rate || 0);
+        if (dailyRate < 0 || overtimeRate < 0) return jsonResp({ error: "Ставка не может быть отрицательной." }, 400);
         const res = await env.DB.prepare(
-          "INSERT INTO employees (name, position, daily_rate, note) VALUES (?, ?, ?, ?)"
+          "INSERT INTO employees (name, position, daily_rate, overtime_rate, note) VALUES (?, ?, ?, ?, ?)"
         )
-          .bind(name, String(body.position || "").trim(), dailyRate, String(body.note || "").trim())
+          .bind(name, String(body.position || "").trim(), dailyRate, overtimeRate, String(body.note || "").trim())
           .run();
         const created = await env.DB.prepare("SELECT * FROM employees WHERE id = ?")
           .bind(res.meta.last_row_id)
@@ -842,9 +860,12 @@ export default {
         const name = body.name !== undefined ? String(body.name).trim() : existing.name;
         const pos = body.position !== undefined ? String(body.position).trim() : existing.position;
         const rate = body.daily_rate !== undefined ? round2(body.daily_rate) : existing.daily_rate;
+        const otRate = body.overtime_rate !== undefined ? round2(body.overtime_rate) : (existing.overtime_rate || 0);
         const note = body.note !== undefined ? String(body.note).trim() : existing.note;
-        await env.DB.prepare("UPDATE employees SET name = ?, position = ?, daily_rate = ?, note = ? WHERE id = ?")
-          .bind(name, pos, rate, note, empId)
+        await env.DB.prepare(
+          "UPDATE employees SET name = ?, position = ?, daily_rate = ?, overtime_rate = ?, note = ? WHERE id = ?"
+        )
+          .bind(name, pos, rate, otRate, note, empId)
           .run();
         const updated = await env.DB.prepare("SELECT * FROM employees WHERE id = ?").bind(empId).first();
         return jsonResp(updated);
@@ -867,8 +888,10 @@ export default {
         const [empRes, guestRes] = await Promise.all([
           env.DB.prepare(
             `SELECT
-               e.id AS employee_id, e.name, e.position, e.daily_rate AS default_rate, e.is_active,
-               d.id AS entry_id, d.worked, d.daily_rate AS entry_rate, d.description
+               e.id AS employee_id, e.name, e.position, e.daily_rate AS default_rate,
+               e.overtime_rate AS default_overtime_rate, e.is_active,
+               d.id AS entry_id, d.worked, d.daily_rate AS entry_rate,
+               d.overtime_hours, d.overtime_rate AS entry_overtime_rate, d.description
              FROM employees e
              LEFT JOIN daily_entries d ON d.employee_id = e.id AND d.work_date = ?
              ORDER BY e.name COLLATE NOCASE ASC`
@@ -892,6 +915,7 @@ export default {
 
         const items = (empRes.results || []).map((r) => {
           const hasEntry = r.entry_id !== null && r.entry_id !== undefined;
+          const defOtRate = round2(r.default_overtime_rate || 0);
           if (!hasEntry) {
             unmarked_count++;
             return {
@@ -899,9 +923,13 @@ export default {
               name: r.name,
               position: r.position,
               default_rate: round2(r.default_rate),
+              default_overtime_rate: defOtRate,
               status: "unmarked",
               worked: null,
               daily_rate: round2(r.default_rate),
+              overtime_hours: 0,
+              overtime_rate: defOtRate,
+              overtime_pay: 0,
               earned: 0,
               description: "",
             };
@@ -909,16 +937,24 @@ export default {
           if (r.worked) {
             worked_count++;
             const rate = round2(r.entry_rate);
-            day_total += rate;
+            const otHours = round2(r.overtime_hours || 0);
+            const otRate = round2(r.entry_overtime_rate || 0);
+            const otPay = round2(otHours * otRate);
+            const earned = round2(rate + otPay);
+            day_total += earned;
             return {
               employee_id: r.employee_id,
               name: r.name,
               position: r.position,
               default_rate: round2(r.default_rate),
+              default_overtime_rate: defOtRate,
               status: "worked",
               worked: true,
               daily_rate: rate,
-              earned: rate,
+              overtime_hours: otHours,
+              overtime_rate: otRate || defOtRate,
+              overtime_pay: otPay,
+              earned,
               description: r.description || "",
             };
           }
@@ -928,9 +964,13 @@ export default {
             name: r.name,
             position: r.position,
             default_rate: round2(r.default_rate),
+            default_overtime_rate: defOtRate,
             status: "off",
             worked: false,
             daily_rate: 0,
+            overtime_hours: 0,
+            overtime_rate: defOtRate,
+            overtime_pay: 0,
             earned: 0,
             description: r.description || "",
           };
@@ -1022,21 +1062,37 @@ export default {
         const rate = worked
           ? round2(body.daily_rate !== null && body.daily_rate !== undefined && body.daily_rate !== "" ? body.daily_rate : emp.daily_rate)
           : 0;
+        const otHours = worked ? Math.max(0, round2(body.overtime_hours || 0)) : 0;
+        const otRate = worked
+          ? Math.max(0, round2(body.overtime_rate !== null && body.overtime_rate !== undefined && body.overtime_rate !== "" ? body.overtime_rate : (emp.overtime_rate || 0)))
+          : 0;
         const desc = String(body.description || "").trim();
 
         await env.DB.prepare(
-          `INSERT INTO daily_entries (employee_id, work_date, worked, daily_rate, description, updated_at)
-           VALUES (?, ?, ?, ?, ?, datetime('now'))
+          `INSERT INTO daily_entries (employee_id, work_date, worked, daily_rate, overtime_hours, overtime_rate, description, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
            ON CONFLICT(employee_id, work_date) DO UPDATE SET
              worked = excluded.worked,
              daily_rate = excluded.daily_rate,
+             overtime_hours = excluded.overtime_hours,
+             overtime_rate = excluded.overtime_rate,
              description = excluded.description,
              updated_at = excluded.updated_at`
         )
-          .bind(empId, workDate, worked ? 1 : 0, rate, desc)
+          .bind(empId, workDate, worked ? 1 : 0, rate, otHours, otRate, desc)
           .run();
 
-        return jsonResp({ ok: true, employee_id: empId, work_date: workDate, worked, daily_rate: rate, description: desc });
+        return jsonResp({
+          ok: true,
+          employee_id: empId,
+          work_date: workDate,
+          worked,
+          daily_rate: rate,
+          overtime_hours: otHours,
+          overtime_rate: otRate,
+          overtime_pay: round2(otHours * otRate),
+          description: desc,
+        });
       }
 
       if (path === "/api/day" && method === "DELETE") {
@@ -1056,14 +1112,14 @@ export default {
           return jsonResp({ error: "Укажите employee_id и month (YYYY-MM)." }, 400);
         }
         const emp = await env.DB.prepare(
-          "SELECT id, name, position, daily_rate FROM employees WHERE id = ?"
+          "SELECT id, name, position, daily_rate, overtime_rate FROM employees WHERE id = ?"
         )
           .bind(empId)
           .first();
         if (!emp) return jsonResp({ error: "Сотрудник не найден." }, 404);
 
         const { results } = await env.DB.prepare(
-          `SELECT id, employee_id, work_date, worked, daily_rate, description
+          `SELECT id, employee_id, work_date, worked, daily_rate, overtime_hours, overtime_rate, description
            FROM daily_entries
            WHERE employee_id = ? AND substr(work_date, 1, 7) = ?
            ORDER BY work_date ASC`
@@ -1071,18 +1127,29 @@ export default {
           .bind(empId, month)
           .all();
 
-        const entries = (results || []).map((r) => ({
-          id: r.id,
-          employee_id: r.employee_id,
-          work_date: r.work_date,
-          worked: Boolean(r.worked),
-          daily_rate: r.worked ? round2(r.daily_rate) : 0,
-          description: r.description || "",
-        }));
+        const entries = (results || []).map((r) => {
+          const worked = Boolean(r.worked);
+          const rate = worked ? round2(r.daily_rate) : 0;
+          const otHours = worked ? round2(r.overtime_hours || 0) : 0;
+          const otRate = worked ? round2(r.overtime_rate || 0) : 0;
+          const otPay = round2(otHours * otRate);
+          return {
+            id: r.id,
+            employee_id: r.employee_id,
+            work_date: r.work_date,
+            worked,
+            daily_rate: rate,
+            overtime_hours: otHours,
+            overtime_rate: otRate,
+            overtime_pay: otPay,
+            earned: round2(rate + otPay),
+            description: r.description || "",
+          };
+        });
 
         const worked_days = entries.filter((e) => e.worked).length;
         const off_days = entries.filter((e) => !e.worked).length;
-        const earned_total = round2(entries.reduce((s, e) => s + (e.worked ? e.daily_rate : 0), 0));
+        const earned_total = round2(entries.reduce((s, e) => s + e.earned, 0));
 
         return jsonResp({
           employee: {
@@ -1090,6 +1157,7 @@ export default {
             name: emp.name,
             position: emp.position,
             daily_rate: round2(emp.daily_rate),
+            overtime_rate: round2(emp.overtime_rate || 0),
           },
           month,
           summary: { worked_days, off_days, earned_total },
@@ -1164,9 +1232,9 @@ export default {
       if (path === "/api/payroll" && method === "GET") {
         const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
         const [empsRes, entriesRes, advsRes, allEarnedRes, allAdvRes, payoutsRes, guestsRes] = await Promise.all([
-          env.DB.prepare("SELECT id, name, position, daily_rate, is_active FROM employees ORDER BY name COLLATE NOCASE ASC").all(),
+          env.DB.prepare("SELECT id, name, position, daily_rate, overtime_rate, is_active FROM employees ORDER BY name COLLATE NOCASE ASC").all(),
           env.DB.prepare(
-            "SELECT id, employee_id, work_date, worked, daily_rate, description FROM daily_entries WHERE substr(work_date, 1, 7) = ? ORDER BY work_date DESC"
+            "SELECT id, employee_id, work_date, worked, daily_rate, overtime_hours, overtime_rate, description FROM daily_entries WHERE substr(work_date, 1, 7) = ? ORDER BY work_date DESC"
           )
             .bind(month)
             .all(),
@@ -1175,7 +1243,7 @@ export default {
           )
             .bind(month)
             .all(),
-          env.DB.prepare("SELECT employee_id, COALESCE(SUM(daily_rate), 0) AS total FROM daily_entries WHERE worked = 1 GROUP BY employee_id").all(),
+          env.DB.prepare("SELECT employee_id, COALESCE(SUM(daily_rate + (overtime_hours * overtime_rate)), 0) AS total FROM daily_entries WHERE worked = 1 GROUP BY employee_id").all(),
           env.DB.prepare("SELECT employee_id, COALESCE(SUM(amount), 0) AS total FROM advances GROUP BY employee_id").all(),
           env.DB.prepare("SELECT * FROM payouts WHERE month = ?").bind(month).all(),
           env.DB.prepare(
@@ -1187,7 +1255,19 @@ export default {
 
         const entriesByEmp = {};
         for (const r of entriesRes.results || []) {
-          const item = { ...r, worked: Boolean(r.worked), earned: r.worked ? round2(r.daily_rate) : 0 };
+          const worked = Boolean(r.worked);
+          const otHours = worked ? round2(r.overtime_hours || 0) : 0;
+          const otRate = worked ? round2(r.overtime_rate || 0) : 0;
+          const otPay = round2(otHours * otRate);
+          const basePay = worked ? round2(r.daily_rate) : 0;
+          const item = {
+            ...r,
+            worked,
+            overtime_hours: otHours,
+            overtime_rate: otRate,
+            overtime_pay: otPay,
+            earned: round2(basePay + otPay),
+          };
           (entriesByEmp[r.employee_id] ||= []).push(item);
         }
         const advByEmp = {};
@@ -1209,6 +1289,8 @@ export default {
           const advances = advByEmp[emp.id] || [];
           const worked_days = entries.filter((e) => e.worked).length;
           const off_days = entries.filter((e) => !e.worked).length;
+          const overtime_hours_total = round2(entries.reduce((s, e) => s + (e.overtime_hours || 0), 0));
+          const overtime_pay_total = round2(entries.reduce((s, e) => s + (e.overtime_pay || 0), 0));
           const earned_total = round2(entries.reduce((s, e) => s + e.earned, 0));
           const advances_total = round2(advances.reduce((s, a) => s + Number(a.amount || 0), 0));
           const balance = round2(earned_total - advances_total);
@@ -1227,8 +1309,11 @@ export default {
             name: emp.name,
             position: emp.position,
             daily_rate: round2(emp.daily_rate),
+            overtime_rate: round2(emp.overtime_rate || 0),
             worked_days,
             off_days,
+            overtime_hours_total,
+            overtime_pay_total,
             earned_total,
             advances_total,
             balance,
