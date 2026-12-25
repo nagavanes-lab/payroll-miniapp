@@ -771,10 +771,17 @@
     state.empCal.mode = mode;
     document.getElementById("calModeQuickBtn").classList.toggle("active-worked", mode === "quick");
     document.getElementById("calModeEditBtn").classList.toggle("active-worked", mode === "edit");
-    document.getElementById("empCalHint").textContent =
-      mode === "quick"
-        ? "Нажимайте на числа: 1-й раз — работал, 2-й — не работал, 3-й — снять"
-        : "Нажмите на любое число, чтобы задать свою сумму и описание работы за этот день";
+    document.getElementById("calModeAdvBtn").classList.toggle("active-adv", mode === "advance");
+    if (mode === "quick") {
+      document.getElementById("empCalHint").textContent =
+        "Нажимайте на числа: 1-й раз — работал, 2-й — не работал, 3-й — снять";
+    } else if (mode === "edit") {
+      document.getElementById("empCalHint").textContent =
+        "Нажмите на число, чтобы задать сумму, переработку и описание дня";
+    } else {
+      document.getElementById("empCalHint").textContent =
+        "Нажмите на число, когда сотрудник получил аванс, чтобы записать сумму";
+    }
   }
 
   async function loadEmployeeCalendar() {
@@ -810,12 +817,19 @@
     document.getElementById("empCalSubtitle").textContent =
       `${emp.position ? `${emp.position} • ` : ""}базовая ставка ${formatMoney(emp.daily_rate)}/день`;
     document.getElementById("empCalWorked").textContent = `${s.worked_days} дн.`;
-    document.getElementById("empCalOff").textContent = `${s.off_days} дн.`;
     document.getElementById("empCalEarned").textContent = formatMoney(s.earned_total);
+    document.getElementById("empCalAdvances").textContent =
+      s.advances_total > 0 ? `−${formatMoney(s.advances_total)}` : formatMoney(0);
+    document.getElementById("empCalBalance").textContent = formatMoney(s.balance);
 
     const entriesByDate = {};
     (data.entries || []).forEach((e) => {
       entriesByDate[e.work_date] = e;
+    });
+
+    const advSumByDate = {};
+    (data.advances || []).forEach((a) => {
+      advSumByDate[a.advance_date] = (advSumByDate[a.advance_date] || 0) + Number(a.amount || 0);
     });
 
     const [y, m] = data.month.split("-").map(Number);
@@ -832,6 +846,7 @@
     for (let day = 1; day <= daysInMonth; day++) {
       const iso = `${y}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
       const entry = entriesByDate[iso] || null;
+      const advDaySum = advSumByDate[iso] || 0;
       const cls = ["cal-cell"];
       if (iso === today) cls.push("cal-cell-today");
 
@@ -847,10 +862,15 @@
         }
       }
 
+      const advBadge = advDaySum > 0
+        ? `<span class="cal-day-adv">−${formatCompactAmt(advDaySum)}</span>`
+        : "";
+
       cells.push(`
         <button class="${cls.join(" ")}" type="button" data-cal-date="${iso}">
           <span class="cal-day-num">${day}</span>
-          <span class="cal-day-amt">${escapeHtml(amtText)}</span>
+          ${amtText ? `<span class="cal-day-amt">${escapeHtml(amtText)}</span>` : ""}
+          ${advBadge}
         </button>
       `);
     }
@@ -862,6 +882,12 @@
       btn.addEventListener("click", async () => {
         const iso = btn.dataset.calDate;
         const entry = entriesByDate[iso] || null;
+
+        if (state.empCal.mode === "advance") {
+          haptic("light");
+          openAdvanceModal(null, emp.id, iso);
+          return;
+        }
 
         if (state.empCal.mode === "edit") {
           openDayEntryModal(
@@ -921,6 +947,36 @@
         }
       });
     });
+
+    // Список авансов сотрудника за этот месяц под календарём
+    const advSec = document.getElementById("empCalAdvSection");
+    const advList = document.getElementById("empCalAdvList");
+    const empAdvs = data.advances || [];
+    if (!empAdvs.length) {
+      advSec.classList.add("hidden");
+    } else {
+      advSec.classList.remove("hidden");
+      advList.innerHTML = empAdvs
+        .map((a) => `
+          <div class="card card-clickable adv-card" data-cal-edit-adv="${a.id}">
+            <div class="card-top">
+              <div>
+                <h3 class="card-title">📅 ${formatDateRu(a.advance_date)}</h3>
+                ${a.comment ? `<p class="card-sub">${escapeHtml(a.comment)}</p>` : ""}
+              </div>
+              <div class="card-amount text-danger">−${formatMoney(a.amount)}</div>
+            </div>
+          </div>
+        `)
+        .join("");
+
+      advList.querySelectorAll("[data-cal-edit-adv]").forEach((card) => {
+        card.addEventListener("click", () => {
+          const adv = empAdvs.find((x) => x.id === Number(card.dataset.calEditAdv));
+          if (adv) openAdvanceModal(adv);
+        });
+      });
+    }
   }
 
   function openDayEntryModal(item, forceWorked = null, customDate = null) {
@@ -953,7 +1009,7 @@
     showModal("employeeModal");
   }
 
-  function openAdvanceModal(adv = null, preselectedEmpId = null) {
+  function openAdvanceModal(adv = null, preselectedEmpId = null, customDate = null) {
     if (!state.employees.length && !adv) {
       showToast("Сначала добавьте сотрудника");
       switchTab("employees");
@@ -965,9 +1021,11 @@
     document.getElementById("advEmployeeInput").value = adv
       ? String(adv.employee_id)
       : preselectedEmpId ? String(preselectedEmpId) : String(state.employees[0].id);
-    const defaultDate = state.tab === "day"
-      ? state.selectedDate
-      : (state.month === currentMonthStr() ? todayStr() : `${state.month}-01`);
+    const defaultDate = customDate
+      ? customDate
+      : (state.tab === "day"
+          ? state.selectedDate
+          : (state.month === currentMonthStr() ? todayStr() : `${state.month}-01`));
     document.getElementById("advDateInput").value = adv ? adv.advance_date : defaultDate;
     document.getElementById("advAmountInput").value = adv ? adv.amount : "";
     document.getElementById("advCommentInput").value = adv ? adv.comment : "";
@@ -1398,7 +1456,11 @@
         }
         haptic("medium");
         closeModal("advanceModal");
-        await Promise.all([loadAdvances(), loadPayroll()]);
+        const tasks = [loadAdvances(), loadPayroll()];
+        if (!document.getElementById("empCalModal").classList.contains("hidden")) {
+          tasks.push(loadEmployeeCalendar());
+        }
+        await Promise.all(tasks);
       } catch (err) {
         showToast(err.message);
       } finally {
@@ -1414,7 +1476,11 @@
         await api(`/api/advances/${id}`, { method: "DELETE" });
         showToast("Аванс удалён");
         closeModal("advanceModal");
-        await Promise.all([loadAdvances(), loadPayroll()]);
+        const tasks = [loadAdvances(), loadPayroll()];
+        if (!document.getElementById("empCalModal").classList.contains("hidden")) {
+          tasks.push(loadEmployeeCalendar());
+        }
+        await Promise.all(tasks);
       } catch (err) {
         showToast(err.message);
       }
@@ -1438,6 +1504,7 @@
     // Employee Month Calendar controls
     document.getElementById("calModeQuickBtn").addEventListener("click", () => setCalMode("quick"));
     document.getElementById("calModeEditBtn").addEventListener("click", () => setCalMode("edit"));
+    document.getElementById("calModeAdvBtn").addEventListener("click", () => setCalMode("advance"));
     document.getElementById("empCalPrevMonth").addEventListener("click", async () => {
       haptic("light");
       state.empCal.month = shiftMonth(state.empCal.month, -1);
