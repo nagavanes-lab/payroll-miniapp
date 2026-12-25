@@ -1,0 +1,1095 @@
+/* Telegram Mini App — Cloudflare Workers + D1 + OTP Auth + Admin Panel */
+(() => {
+  const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+  if (tg) {
+    tg.ready();
+    tg.expand();
+  }
+
+  const SESSION_KEY = "zp_cf_session_token";
+
+  const state = {
+    tab: "day",
+    selectedDate: todayStr(),
+    month: currentMonthStr(),
+    currency: "₽",
+    isAdmin: false,
+    user: null,
+    employees: [],
+    daySheet: null,
+    payroll: null,
+    advances: [],
+    allowedUsers: [],
+    detailItem: null,
+    advanceFilterEmployee: "",
+    dayModalWorked: true,
+  };
+
+  const MONTHS_RU = [
+    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+  ];
+  const MONTHS_GEN_RU = [
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+  ];
+  const WEEKDAYS_RU = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+
+  // ---------- Helpers ----------
+
+  function todayStr() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function currentMonthStr() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  }
+
+  function shiftDate(isoDate, deltaDays) {
+    const [y, m, d] = isoDate.split("-").map(Number);
+    const dt = new Date(y, m - 1, d + deltaDays);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+  }
+
+  function shiftMonth(monthStr, delta) {
+    const [y, m] = monthStr.split("-").map(Number);
+    const dt = new Date(y, m - 1 + delta, 1);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+  }
+
+  function formatDayLabel(isoDate) {
+    const [y, m, d] = isoDate.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    const today = todayStr();
+    const yesterday = shiftDate(today, -1);
+    const tomorrow = shiftDate(today, 1);
+
+    let prefix = WEEKDAYS_RU[dt.getDay()];
+    if (isoDate === today) prefix = "Сегодня";
+    else if (isoDate === yesterday) prefix = "Вчера";
+    else if (isoDate === tomorrow) prefix = "Завтра";
+
+    return `📅 ${prefix}, ${d} ${MONTHS_GEN_RU[m - 1]} ${y}`;
+  }
+
+  function updateLiveClock() {
+    const el = document.getElementById("modeBadge");
+    if (!el) return;
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    el.textContent = `${now.getDate()} ${MONTHS_GEN_RU[now.getMonth()]} ${now.getFullYear()} • ${hh}:${mm}`;
+  }
+
+  function formatMonthLabel(monthStr) {
+    const [y, m] = monthStr.split("-").map(Number);
+    return `${MONTHS_RU[m - 1]} ${y}`;
+  }
+
+  function formatDateRu(isoDate) {
+    if (!isoDate) return "";
+    const p = isoDate.split("-");
+    return p.length === 3 ? `${p[2]}.${p[1]}.${p[0]}` : isoDate;
+  }
+
+  function formatMoney(val) {
+    const num = Number(val || 0);
+    const sign = num < 0 ? "−" : "";
+    const abs = Math.abs(num);
+    const formatted = Number.isInteger(abs)
+      ? abs.toLocaleString("ru-RU")
+      : abs.toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `${sign}${formatted} ${state.currency}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function haptic(type = "light") {
+    try {
+      if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred(type);
+    } catch (_) {}
+  }
+
+  function confirmDialog(msg) {
+    return new Promise((resolve) => {
+      if (tg && typeof tg.showConfirm === "function") {
+        try {
+          tg.showConfirm(msg, (ok) => resolve(Boolean(ok)));
+          return;
+        } catch (_) {}
+      }
+      resolve(window.confirm(msg));
+    });
+  }
+
+  let toastTimer = null;
+  function showToast(message) {
+    const el = document.getElementById("toast");
+    el.textContent = message;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+  }
+
+  async function api(path, options = {}) {
+    const headers = {
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    };
+    if (tg && tg.initData) {
+      headers["X-Telegram-Init-Data"] = tg.initData;
+    }
+    const token = localStorage.getItem(SESSION_KEY) || "";
+    if (token) {
+      headers["X-Session-Token"] = token;
+    }
+    const resp = await fetch(path, { ...options, headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(data.error || `Ошибка сервера (${resp.status})`);
+      err.code = data.code;
+      err.status = resp.status;
+      throw err;
+    }
+    return data;
+  }
+
+  // ---------- Screens ----------
+
+  function showScreen(screenId) {
+    ["loadingScreen", "deniedScreen", "otpScreen", "app"].forEach((id) => {
+      document.getElementById(id).classList.toggle("hidden", id !== screenId);
+    });
+  }
+
+  async function checkAuthAndBoot() {
+    showScreen("loadingScreen");
+    try {
+      const res = await api("/api/auth/status");
+      if (res.status === "not_allowed") {
+        const u = res.user || {};
+        const info = `ID: ${u.id || "—"}${u.username ? `\nUsername: @${u.username}` : ""}`;
+        document.getElementById("deniedUserBox").textContent = info;
+        document.getElementById("copyMyInfoBtn").onclick = () => copyText(info);
+        showScreen("deniedScreen");
+        return;
+      }
+
+      if (res.status === "otp_required") {
+        state.user = res.user;
+        const name = (res.user && res.user.first_name) || "пользователь";
+        document.getElementById("otpGreeting").textContent =
+          `Здравствуйте, ${name}! Нажмите кнопку ниже, чтобы получить 6-значный код входа в Telegram.`;
+        showScreen("otpScreen");
+        return;
+      }
+
+      if (res.status === "authenticated") {
+        state.user = res.user;
+        state.isAdmin = Boolean(res.is_admin);
+        state.currency = res.currency || "₽";
+        document.getElementById("adminNavBtn").classList.toggle("hidden", !state.isAdmin);
+        showScreen("app");
+        updateLiveClock();
+        setInterval(updateLiveClock, 15000);
+        await refreshAll();
+        return;
+      }
+    } catch (err) {
+      document.getElementById("deniedText").textContent =
+        err.message || "Откройте приложение внутри Telegram.";
+      document.getElementById("deniedUserBox").textContent = "Требуется запуск из Telegram";
+      showScreen("deniedScreen");
+    }
+  }
+
+  // ---------- Data Loading ----------
+
+  async function loadEmployees() {
+    const res = await api("/api/employees");
+    state.employees = res.items || [];
+    populateEmployeeSelects();
+    renderEmployees();
+  }
+
+  async function loadDaySheet() {
+    document.getElementById("dayLabelBtn").textContent = formatDayLabel(state.selectedDate);
+    document.getElementById("dayPickerInput").value = state.selectedDate;
+    document.getElementById("todayBtn").classList.toggle("hidden", state.selectedDate === todayStr());
+    state.daySheet = await api(`/api/day?date=${encodeURIComponent(state.selectedDate)}`);
+    renderDaySheet();
+  }
+
+  async function loadPayroll() {
+    document.getElementById("monthLabel").textContent = formatMonthLabel(state.month);
+    state.payroll = await api(`/api/payroll?month=${encodeURIComponent(state.month)}`);
+    renderPayroll();
+  }
+
+  async function loadAdvances() {
+    const params = new URLSearchParams({ month: state.month });
+    if (state.advanceFilterEmployee) params.set("employee_id", state.advanceFilterEmployee);
+    const res = await api(`/api/advances?${params.toString()}`);
+    state.advances = res.items || [];
+    renderAdvances();
+  }
+
+  async function loadAllowedUsers() {
+    if (!state.isAdmin) return;
+    const res = await api("/api/admin/users");
+    state.allowedUsers = res.items || [];
+    renderAllowedUsers();
+  }
+
+  async function refreshAll() {
+    const tasks = [loadEmployees(), loadDaySheet(), loadPayroll(), loadAdvances()];
+    if (state.isAdmin) tasks.push(loadAllowedUsers());
+    await Promise.all(tasks);
+  }
+
+  // ---------- Rendering ----------
+
+  function populateEmployeeSelects() {
+    const filterSel = document.getElementById("advanceEmployeeFilter");
+    const prev = filterSel.value;
+    filterSel.innerHTML = `<option value="">Все сотрудники</option>` +
+      state.employees.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join("");
+    filterSel.value = prev;
+
+    const advSel = document.getElementById("advEmployeeInput");
+    advSel.innerHTML = state.employees.length
+      ? state.employees
+          .map((e) => `<option value="${e.id}">${escapeHtml(e.name)} (${formatMoney(e.daily_rate)}/день)</option>`)
+          .join("")
+      : `<option value="">Сначала добавьте сотрудника</option>`;
+  }
+
+  function renderDaySheet() {
+    const sheet = state.daySheet;
+    if (!sheet) return;
+    const s = sheet.summary;
+    document.getElementById("dayWorkedCount").textContent = String(s.worked_count);
+    document.getElementById("dayOffCount").textContent = String(s.off_count);
+    document.getElementById("dayTotalEarned").textContent = formatMoney(s.day_total);
+
+    const unmarkedEl = document.getElementById("dayUnmarkedBadge");
+    if (s.unmarked_count > 0) {
+      unmarkedEl.textContent = `Не отмечено: ${s.unmarked_count}`;
+      unmarkedEl.className = "badge pill-warning";
+    } else if (sheet.items.length > 0) {
+      unmarkedEl.textContent = "Все отмечены ✓";
+      unmarkedEl.className = "badge pill-success";
+    } else {
+      unmarkedEl.className = "badge hidden";
+    }
+
+    const list = document.getElementById("daySheetList");
+    if (!sheet.items.length) {
+      list.innerHTML = `
+        <div class="empty-state">
+          <p>Добавьте сотрудников с их дневной ставкой, чтобы вести ежедневный табель.</p>
+          <button class="btn btn-primary btn-sm" type="button" id="emptyDayAddEmpBtn">+ Добавить сотрудника</button>
+        </div>
+      `;
+      document.getElementById("emptyDayAddEmpBtn").addEventListener("click", () => {
+        switchTab("employees");
+        openEmployeeModal();
+      });
+      return;
+    }
+
+    list.innerHTML = sheet.items
+      .map((item) => {
+        let cardCls = "card card-clickable";
+        let statusBadge = `<span class="badge pill-muted">Не отмечен</span>`;
+        if (item.status === "worked") {
+          cardCls += " card-worked";
+          statusBadge = `<span class="badge pill-success">+${formatMoney(item.daily_rate)}</span>`;
+        } else if (item.status === "off") {
+          cardCls += " card-off";
+          statusBadge = `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`;
+        }
+        const descBlock = item.description
+          ? `<p class="work-desc">${escapeHtml(item.description)}</p>`
+          : item.status === "worked"
+            ? `<p class="work-desc text-hint">Нажмите, чтобы добавить описание работы</p>`
+            : "";
+
+        return `
+          <div class="${cardCls}" data-day-emp="${item.employee_id}">
+            <div class="card-top">
+              <div>
+                <h3 class="card-title">${escapeHtml(item.name)}</h3>
+                <p class="card-sub">${escapeHtml(item.position || "Ставка")}: ${formatMoney(item.default_rate)}/день</p>
+              </div>
+              ${statusBadge}
+            </div>
+            ${descBlock}
+            <div class="quick-actions">
+              <button class="btn btn-sm ${item.status === "worked" ? "btn-success" : "btn-ghost"}" type="button" data-quick-worked="${item.employee_id}">✅ Работал</button>
+              <button class="btn btn-sm ${item.status === "off" ? "btn-danger-ghost" : "btn-ghost"}" type="button" data-quick-off="${item.employee_id}">🚫 Не работал</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    list.querySelectorAll("[data-day-emp]").forEach((card) => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        const item = sheet.items.find((x) => x.employee_id === Number(card.dataset.dayEmp));
+        if (item) openDayEntryModal(item);
+      });
+    });
+
+    list.querySelectorAll("[data-quick-worked]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const item = sheet.items.find((x) => x.employee_id === Number(btn.dataset.quickWorked));
+        if (item) openDayEntryModal(item, true);
+      });
+    });
+
+    list.querySelectorAll("[data-quick-off]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const empId = Number(btn.dataset.quickOff);
+        const item = sheet.items.find((x) => x.employee_id === empId);
+        if (!item) return;
+        if (item.status === "off") {
+          openDayEntryModal(item, false);
+          return;
+        }
+        try {
+          await api("/api/day", {
+            method: "PUT",
+            body: JSON.stringify({
+              employee_id: empId,
+              work_date: state.selectedDate,
+              worked: false,
+              description: "Не работал",
+            }),
+          });
+          haptic("medium");
+          showToast(`${item.name}: нерабочий день (0 ${state.currency})`);
+          await Promise.all([loadDaySheet(), loadPayroll()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+  }
+
+  function renderPayroll() {
+    const data = state.payroll;
+    if (!data) return;
+    const t = data.totals;
+    document.getElementById("sumBalance").textContent = formatMoney(t.balance_total);
+    document.getElementById("sumEarned").textContent = formatMoney(t.earned_total);
+    document.getElementById("sumAdvances").textContent = t.advances_total > 0 ? `−${formatMoney(t.advances_total)}` : formatMoney(0);
+    document.getElementById("sumWorkedMeta").textContent = `Отработано смен: ${t.worked_days} • Закрыто: ${t.paid_count} из ${t.employees_count}`;
+
+    const list = document.getElementById("payrollList");
+    if (!data.items.length) {
+      list.innerHTML = `<div class="empty-state"><p>Нет сотрудников для расчёта.</p></div>`;
+      return;
+    }
+
+    list.innerHTML = data.items
+      .map((item) => {
+        const isNeg = item.balance < 0;
+        const balanceCls = isNeg ? "text-danger" : (item.balance > 0 ? "text-success" : "");
+        const cardCls = isNeg ? "card card-clickable card-negative" : "card card-clickable";
+        let statusBadge = `<span class="badge pill-warning">К выплате</span>`;
+        if (item.is_paid) statusBadge = `<span class="badge pill-success">Закрыто ✓</span>`;
+        else if (isNeg) statusBadge = `<span class="badge pill-danger">Долг по авансу</span>`;
+        else if (item.balance === 0) statusBadge = `<span class="badge pill-muted">Баланс 0</span>`;
+
+        const allTimeNote = item.all_time_balance !== item.balance
+          ? `<span>Общий баланс: <b class="${item.all_time_balance < 0 ? "text-danger" : ""}">${formatMoney(item.all_time_balance)}</b></span>`
+          : "";
+
+        return `
+          <div class="${cardCls}" data-detail-emp="${item.employee_id}">
+            <div class="card-top">
+              <div>
+                <h3 class="card-title">${escapeHtml(item.name)}</h3>
+                <p class="card-sub">Раб. дней: <b>${item.worked_days}</b>${item.off_days ? ` • не раб.: ${item.off_days}` : ""} • ставка ${formatMoney(item.daily_rate)}</p>
+              </div>
+              <div class="card-amount ${balanceCls}">${formatMoney(item.balance)}</div>
+            </div>
+            <div class="card-breakdown">
+              <span>Начислено: <b>${formatMoney(item.earned_total)}</b></span>
+              <span>Авансы: <b class="${item.advances_total > 0 ? "text-danger" : ""}">${item.advances_total > 0 ? `−${formatMoney(item.advances_total)}` : formatMoney(0)}</b></span>
+              ${allTimeNote}
+            </div>
+            <div class="card-footer">
+              ${statusBadge}
+              <div style="display:flex; gap:6px;">
+                <button class="btn btn-sm btn-ghost" type="button" data-quick-adv="${item.employee_id}">+ Аванс</button>
+                <button class="btn btn-sm ${item.is_paid ? "btn-ghost" : "btn-success"}" type="button" data-toggle-payout="${item.employee_id}" data-next-paid="${item.is_paid ? "0" : "1"}">${item.is_paid ? "Снять" : "Выплачено"}</button>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    list.querySelectorAll("[data-detail-emp]").forEach((card) => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        const item = data.items.find((x) => x.employee_id === Number(card.dataset.detailEmp));
+        if (item) openDetailModal(item);
+      });
+    });
+    list.querySelectorAll("[data-quick-adv]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openAdvanceModal(null, Number(btn.dataset.quickAdv));
+      });
+    });
+    list.querySelectorAll("[data-toggle-payout]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          await api("/api/payouts", {
+            method: "POST",
+            body: JSON.stringify({
+              employee_id: Number(btn.dataset.togglePayout),
+              month: state.month,
+              paid: btn.dataset.nextPaid === "1",
+            }),
+          });
+          haptic("medium");
+          await loadPayroll();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+  }
+
+  function renderAdvances() {
+    const total = state.advances.reduce((acc, a) => acc + Number(a.amount || 0), 0);
+    document.getElementById("advancesSumValue").textContent = total > 0 ? `−${formatMoney(total)}` : formatMoney(0);
+    document.getElementById("advancesCountBadge").textContent = `${state.advances.length} шт.`;
+
+    const list = document.getElementById("advancesList");
+    if (!state.advances.length) {
+      list.innerHTML = `
+        <div class="empty-state">
+          <p>За ${escapeHtml(formatMonthLabel(state.month))} авансы не выдавались.</p>
+          <button class="btn btn-primary btn-sm" type="button" id="emptyAddAdvBtn">+ Записать аванс</button>
+        </div>
+      `;
+      document.getElementById("emptyAddAdvBtn").addEventListener("click", () => openAdvanceModal());
+      return;
+    }
+
+    list.innerHTML = state.advances
+      .map((adv) => `
+        <div class="card card-clickable adv-card" data-edit-adv="${adv.id}">
+          <div class="card-top">
+            <div>
+              <h3 class="card-title">${escapeHtml(adv.employee_name)}</h3>
+              <div class="adv-meta-row"><span>📅 ${formatDateRu(adv.advance_date)}</span></div>
+            </div>
+            <div class="card-amount text-danger">−${formatMoney(adv.amount)}</div>
+          </div>
+          ${adv.comment ? `<p class="adv-comment">${escapeHtml(adv.comment)}</p>` : ""}
+        </div>
+      `)
+      .join("");
+
+    list.querySelectorAll("[data-edit-adv]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const adv = state.advances.find((x) => x.id === Number(card.dataset.editAdv));
+        if (adv) openAdvanceModal(adv);
+      });
+    });
+  }
+
+  function renderEmployees() {
+    const list = document.getElementById("employeesList");
+    if (!state.employees.length) {
+      list.innerHTML = `
+        <div class="empty-state">
+          <p>Список сотрудников пуст.</p>
+          <button class="btn btn-primary btn-sm" type="button" id="emptyEmpBtn">+ Добавить сотрудника</button>
+        </div>
+      `;
+      document.getElementById("emptyEmpBtn").addEventListener("click", () => openEmployeeModal());
+      return;
+    }
+
+    list.innerHTML = state.employees
+      .map((emp) => `
+        <div class="card card-clickable" data-edit-emp="${emp.id}">
+          <div class="card-top">
+            <div>
+              <h3 class="card-title">${escapeHtml(emp.name)}</h3>
+              <p class="card-sub">${escapeHtml(emp.position || "Сотрудник")}</p>
+            </div>
+            <div class="card-amount">${formatMoney(emp.daily_rate)}<div class="card-sub">в день</div></div>
+          </div>
+          ${emp.note ? `<p class="work-desc text-hint">${escapeHtml(emp.note)}</p>` : ""}
+        </div>
+      `)
+      .join("");
+
+    list.querySelectorAll("[data-edit-emp]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const emp = state.employees.find((x) => x.id === Number(card.dataset.editEmp));
+        if (emp) openEmployeeModal(emp);
+      });
+    });
+  }
+
+  function renderAllowedUsers() {
+    document.getElementById("allowedUsersCount").textContent = String(state.allowedUsers.length);
+    const list = document.getElementById("allowedUsersList");
+    list.innerHTML = state.allowedUsers
+      .map((u) => {
+        const title = u.label || (u.username ? `@${u.username}` : `ID ${u.telegram_id}`);
+        const subParts = [];
+        if (u.username) subParts.push(`@${u.username}`);
+        if (u.telegram_id) subParts.push(`ID: ${u.telegram_id}`);
+        const roleBadge = u.role === "owner"
+          ? `<span class="badge pill-success">Владелец</span>`
+          : u.role === "admin"
+            ? `<span class="badge pill-warning">Админ</span>`
+            : `<span class="badge pill-muted">Доступ</span>`;
+        const sessBadge = u.active_sessions > 0
+          ? `<span class="badge pill-success">Авторизован</span>`
+          : `<span class="badge pill-muted">Ждёт код</span>`;
+
+        return `
+          <div class="card">
+            <div class="card-top">
+              <div>
+                <h3 class="card-title">${escapeHtml(title)}</h3>
+                <p class="card-sub">${escapeHtml(subParts.join(" • ") || "Ожидает первого входа")}</p>
+              </div>
+              ${roleBadge}
+            </div>
+            <div class="card-footer">
+              ${sessBadge}
+              ${u.role !== "owner"
+                ? `<button class="btn btn-sm btn-danger-ghost" type="button" data-del-access="${u.id}">Удалить доступ</button>`
+                : `<span class="card-sub">Главный админ</span>`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    list.querySelectorAll("[data-del-access]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const ok = await confirmDialog("Удалить доступ этому пользователю? Его текущая сессия сразу закроется.");
+        if (!ok) return;
+        try {
+          await api(`/api/admin/users/${btn.dataset.delAccess}`, { method: "DELETE" });
+          haptic("medium");
+          showToast("Доступ удалён");
+          await loadAllowedUsers();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+  }
+
+  // ---------- Modals ----------
+
+  function showModal(id) { document.getElementById(id).classList.remove("hidden"); }
+  function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
+
+  function setDayModalStatus(worked) {
+    state.dayModalWorked = worked;
+    document.getElementById("statusWorkedBtn").classList.toggle("active-worked", worked);
+    document.getElementById("statusOffBtn").classList.toggle("active-off", !worked);
+    document.getElementById("dayRateField").classList.toggle("hidden", !worked);
+    document.getElementById("dayDescLabel").textContent = worked ? "Какую работу выполнял" : "Причина (необязательно)";
+  }
+
+  function openDayEntryModal(item, forceWorked = null) {
+    document.getElementById("dayEntryTitle").textContent = item.name;
+    document.getElementById("dayEntrySubtitle").textContent = formatDayLabel(state.selectedDate);
+    document.getElementById("dayEntryEmpId").value = String(item.employee_id);
+    document.getElementById("dayEntryDate").value = state.selectedDate;
+    setDayModalStatus(forceWorked !== null ? forceWorked : item.status !== "off");
+    document.getElementById("dayEntryRate").value = String(item.status === "worked" ? item.daily_rate : item.default_rate);
+    document.getElementById("dayEntryDesc").value = item.description || "";
+    document.getElementById("dayEntryClearBtn").classList.toggle("hidden", item.status === "unmarked");
+    showModal("dayEntryModal");
+  }
+
+  function openEmployeeModal(emp = null) {
+    document.getElementById("employeeModalTitle").textContent = emp ? "Редактировать сотрудника" : "Новый сотрудник";
+    document.getElementById("empIdInput").value = emp ? emp.id : "";
+    document.getElementById("empNameInput").value = emp ? emp.name : "";
+    document.getElementById("empPositionInput").value = emp ? emp.position : "";
+    document.getElementById("empRateInput").value = emp ? emp.daily_rate : "";
+    document.getElementById("empNoteInput").value = emp ? emp.note : "";
+    document.getElementById("empDeleteBtn").classList.toggle("hidden", !emp);
+    showModal("employeeModal");
+  }
+
+  function openAdvanceModal(adv = null, preselectedEmpId = null) {
+    if (!state.employees.length && !adv) {
+      showToast("Сначала добавьте сотрудника");
+      switchTab("employees");
+      openEmployeeModal();
+      return;
+    }
+    document.getElementById("advanceModalTitle").textContent = adv ? "Редактировать аванс" : "Выдать аванс";
+    document.getElementById("advIdInput").value = adv ? adv.id : "";
+    document.getElementById("advEmployeeInput").value = adv
+      ? String(adv.employee_id)
+      : preselectedEmpId ? String(preselectedEmpId) : String(state.employees[0].id);
+    const defaultDate = state.tab === "day"
+      ? state.selectedDate
+      : (state.month === currentMonthStr() ? todayStr() : `${state.month}-01`);
+    document.getElementById("advDateInput").value = adv ? adv.advance_date : defaultDate;
+    document.getElementById("advAmountInput").value = adv ? adv.amount : "";
+    document.getElementById("advCommentInput").value = adv ? adv.comment : "";
+    document.getElementById("advDeleteBtn").classList.toggle("hidden", !adv);
+    showModal("advanceModal");
+  }
+
+  function openDetailModal(item) {
+    state.detailItem = item;
+    document.getElementById("detailTitle").textContent = item.name;
+    document.getElementById("detailSubtitle").textContent = `${formatMonthLabel(state.month)} • ставка ${formatMoney(item.daily_rate)}/день`;
+    const balCls = item.balance < 0 ? "text-danger" : (item.balance > 0 ? "text-success" : "");
+    const daysHtml = item.entries.length
+      ? item.entries.map((e) => `
+          <div class="card ${e.worked ? "card-worked" : "card-off"}">
+            <div class="card-top">
+              <span class="card-sub"><b>${formatDateRu(e.work_date)}</b></span>
+              ${e.worked ? `<span class="badge pill-success">+${formatMoney(e.daily_rate)}</span>` : `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`}
+            </div>
+            ${e.description ? `<p class="work-desc">${escapeHtml(e.description)}</p>` : ""}
+          </div>
+        `).join("")
+      : `<div class="empty-state"><p>За этот месяц нет отмеченных дней.</p></div>`;
+    const advHtml = item.advances.length
+      ? item.advances.map((a) => `
+          <div class="card">
+            <div class="card-top">
+              <span class="card-sub"><b>${formatDateRu(a.advance_date)}</b>${a.comment ? ` — ${escapeHtml(a.comment)}` : ""}</span>
+              <span class="badge pill-danger">−${formatMoney(a.amount)}</span>
+            </div>
+          </div>
+        `).join("")
+      : `<div class="empty-state"><p>Авансов в этом месяце не было.</p></div>`;
+
+    document.getElementById("detailBody").innerHTML = `
+      <div class="detail-summary">
+        <div class="detail-stat"><div class="detail-stat-label">Начислено (${item.worked_days} дн.)</div><div class="detail-stat-val">${formatMoney(item.earned_total)}</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">Авансы</div><div class="detail-stat-val text-danger">${item.advances_total > 0 ? `−${formatMoney(item.advances_total)}` : formatMoney(0)}</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">Баланс</div><div class="detail-stat-val ${balCls}">${formatMoney(item.balance)}</div></div>
+      </div>
+      <div class="section-header" style="margin-top:4px;"><span class="section-title">Дни и работы (${item.entries.length})</span></div>
+      ${daysHtml}
+      <div class="section-header" style="margin-top:6px;"><span class="section-title">Авансы (${item.advances.length})</span></div>
+      ${advHtml}
+    `;
+    showModal("detailModal");
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      haptic("light");
+      showToast("Скопировано в буфер обмена");
+    } catch (_) {
+      window.prompt("Скопируйте текст:", text);
+    }
+  }
+
+  function buildEmployeeReport(item) {
+    const lines = [
+      `Расчёт зарплаты: ${item.name}`,
+      `Период: ${formatMonthLabel(state.month)}`,
+      `Отработано дней: ${item.worked_days} (нерабочих: ${item.off_days})`,
+      `Начислено: ${formatMoney(item.earned_total)}`,
+      `Авансы: ${item.advances_total > 0 ? `−${formatMoney(item.advances_total)}` : formatMoney(0)}`,
+      `Итого баланс: ${formatMoney(item.balance)}`,
+    ];
+    if (item.entries.length) {
+      lines.push("", "По дням:");
+      item.entries.forEach((e) => {
+        lines.push(e.worked
+          ? `• ${formatDateRu(e.work_date)} (+${formatMoney(e.daily_rate)}): ${e.description || "Рабочий день"}`
+          : `• ${formatDateRu(e.work_date)} (не работал, 0 ${state.currency})${e.description ? `: ${e.description}` : ""}`);
+      });
+    }
+    return lines.join("\n");
+  }
+
+  function buildFullReport() {
+    if (!state.payroll || !state.payroll.items.length) return "";
+    const t = state.payroll.totals;
+    const lines = [`Ведомость за ${formatMonthLabel(state.month)}`, ""];
+    state.payroll.items.forEach((item) => {
+      const icon = item.is_paid ? "✅" : (item.balance < 0 ? "🔴" : "⏳");
+      lines.push(`${icon} ${item.name}: баланс ${formatMoney(item.balance)} (раб. дн.: ${item.worked_days}, начислено ${formatMoney(item.earned_total)}, авансы ${formatMoney(item.advances_total)})`);
+    });
+    lines.push("", `Начислено всего: ${formatMoney(t.earned_total)}`, `Авансы всего: ${formatMoney(t.advances_total)}`, `Итого баланс: ${formatMoney(t.balance_total)}`);
+    return lines.join("\n");
+  }
+
+  // ---------- Events ----------
+
+  function switchTab(tabName) {
+    state.tab = tabName;
+    document.querySelectorAll(".tab-panel").forEach((el) => el.classList.remove("active"));
+    document.getElementById(`tab-${tabName}`).classList.add("active");
+    document.querySelectorAll(".nav-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === tabName));
+
+    const addBtn = document.getElementById("primaryAddBtn");
+    const dayBar = document.getElementById("dayBar");
+    const monthBar = document.getElementById("monthBar");
+
+    if (tabName === "day") {
+      addBtn.classList.remove("hidden");
+      addBtn.textContent = "+ Аванс";
+      dayBar.classList.remove("hidden");
+      monthBar.classList.add("hidden");
+    } else if (tabName === "payroll" || tabName === "advances") {
+      addBtn.classList.remove("hidden");
+      addBtn.textContent = "+ Аванс";
+      dayBar.classList.add("hidden");
+      monthBar.classList.remove("hidden");
+    } else if (tabName === "employees") {
+      addBtn.classList.remove("hidden");
+      addBtn.textContent = "+ Сотрудник";
+      dayBar.classList.add("hidden");
+      monthBar.classList.add("hidden");
+    } else {
+      addBtn.classList.add("hidden");
+      dayBar.classList.add("hidden");
+      monthBar.classList.add("hidden");
+    }
+  }
+
+  function bindEvents() {
+    // OTP screen events
+    document.getElementById("requestCodeBtn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const errEl = document.getElementById("otpError");
+      errEl.classList.add("hidden");
+      btn.disabled = true;
+      btn.textContent = "Отправляем код...";
+      try {
+        await api("/api/auth/request-code", { method: "POST" });
+        haptic("medium");
+        showToast("Код отправлен в чат с ботом!");
+        btn.textContent = "📩 Отправить код повторно";
+        document.getElementById("otpCodeInput").focus();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+        btn.textContent = "📩 Отправить код в Telegram";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("otpForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("otpError");
+      errEl.classList.add("hidden");
+      const btn = document.getElementById("verifyCodeBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/auth/verify-code", {
+          method: "POST",
+          body: JSON.stringify({ code: document.getElementById("otpCodeInput").value.trim() }),
+        });
+        localStorage.setItem(SESSION_KEY, res.session_token);
+        haptic("medium");
+        await checkAuthAndBoot();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // App navigation & controls
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        haptic("light");
+        switchTab(btn.dataset.tab);
+      });
+    });
+
+    document.getElementById("primaryAddBtn").addEventListener("click", () => {
+      haptic("light");
+      if (state.tab === "employees") openEmployeeModal();
+      else openAdvanceModal();
+    });
+
+    document.getElementById("prevDayBtn").addEventListener("click", async () => {
+      state.selectedDate = shiftDate(state.selectedDate, -1);
+      state.month = state.selectedDate.slice(0, 7);
+      await Promise.all([loadDaySheet(), loadPayroll(), loadAdvances()]);
+    });
+
+    document.getElementById("nextDayBtn").addEventListener("click", async () => {
+      state.selectedDate = shiftDate(state.selectedDate, 1);
+      state.month = state.selectedDate.slice(0, 7);
+      await Promise.all([loadDaySheet(), loadPayroll(), loadAdvances()]);
+    });
+
+    document.getElementById("todayBtn").addEventListener("click", async () => {
+      state.selectedDate = todayStr();
+      state.month = state.selectedDate.slice(0, 7);
+      await Promise.all([loadDaySheet(), loadPayroll(), loadAdvances()]);
+    });
+
+    document.getElementById("dayLabelBtn").addEventListener("click", () => {
+      const p = document.getElementById("dayPickerInput");
+      if (p && typeof p.showPicker === "function") {
+        try { p.showPicker(); } catch (_) {}
+      }
+    });
+
+    document.getElementById("dayPickerInput").addEventListener("change", async (e) => {
+      if (!e.target.value) return;
+      state.selectedDate = e.target.value;
+      state.month = state.selectedDate.slice(0, 7);
+      await Promise.all([loadDaySheet(), loadPayroll(), loadAdvances()]);
+    });
+
+    document.getElementById("prevMonthBtn").addEventListener("click", async () => {
+      state.month = shiftMonth(state.month, -1);
+      await Promise.all([loadPayroll(), loadAdvances()]);
+    });
+
+    document.getElementById("nextMonthBtn").addEventListener("click", async () => {
+      state.month = shiftMonth(state.month, 1);
+      await Promise.all([loadPayroll(), loadAdvances()]);
+    });
+
+    document.getElementById("copyAllReportBtn").addEventListener("click", () => {
+      const txt = buildFullReport();
+      if (txt) copyText(txt);
+    });
+
+    document.getElementById("advanceEmployeeFilter").addEventListener("change", async (e) => {
+      state.advanceFilterEmployee = e.target.value;
+      await loadAdvances();
+    });
+
+    document.querySelectorAll("[data-close-modal]").forEach((el) => {
+      el.addEventListener("click", () => closeModal(el.dataset.closeModal));
+    });
+
+    document.getElementById("statusWorkedBtn").addEventListener("click", () => setDayModalStatus(true));
+    document.getElementById("statusOffBtn").addEventListener("click", () => setDayModalStatus(false));
+
+    // Day entry form
+    document.getElementById("dayEntryForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await api("/api/day", {
+          method: "PUT",
+          body: JSON.stringify({
+            employee_id: Number(document.getElementById("dayEntryEmpId").value),
+            work_date: document.getElementById("dayEntryDate").value,
+            worked: state.dayModalWorked,
+            daily_rate: state.dayModalWorked ? Number(document.getElementById("dayEntryRate").value || 0) : 0,
+            description: document.getElementById("dayEntryDesc").value.trim(),
+          }),
+        });
+        haptic("medium");
+        showToast(state.dayModalWorked ? "Рабочий день сохранён" : "Нерабочий день отмечен");
+        closeModal("dayEntryModal");
+        await Promise.all([loadDaySheet(), loadPayroll()]);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("dayEntryClearBtn").addEventListener("click", async () => {
+      const empId = document.getElementById("dayEntryEmpId").value;
+      const d = document.getElementById("dayEntryDate").value;
+      try {
+        await api(`/api/day?employee_id=${encodeURIComponent(empId)}&date=${encodeURIComponent(d)}`, { method: "DELETE" });
+        showToast("Отметка дня снята");
+        closeModal("dayEntryModal");
+        await Promise.all([loadDaySheet(), loadPayroll()]);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Employee form
+    document.getElementById("employeeForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const id = document.getElementById("empIdInput").value;
+      const payload = {
+        name: document.getElementById("empNameInput").value.trim(),
+        position: document.getElementById("empPositionInput").value.trim(),
+        daily_rate: Number(document.getElementById("empRateInput").value || 0),
+        note: document.getElementById("empNoteInput").value.trim(),
+      };
+      try {
+        if (id) {
+          await api(`/api/employees/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+          showToast("Сотрудник обновлён");
+        } else {
+          await api("/api/employees", { method: "POST", body: JSON.stringify(payload) });
+          showToast("Сотрудник добавлен");
+        }
+        haptic("medium");
+        closeModal("employeeModal");
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("empDeleteBtn").addEventListener("click", async () => {
+      const id = document.getElementById("empIdInput").value;
+      const name = document.getElementById("empNameInput").value.trim() || "сотрудника";
+      if (!id) return;
+      const ok = await confirmDialog(`Удалить «${name}» безвозвратно вместе со всеми его отметками и авансами?`);
+      if (!ok) return;
+      try {
+        await api(`/api/employees/${id}`, { method: "DELETE" });
+        haptic("medium");
+        showToast("Сотрудник удалён");
+        closeModal("employeeModal");
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Advance form
+    document.getElementById("advanceForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const id = document.getElementById("advIdInput").value;
+      const payload = {
+        employee_id: Number(document.getElementById("advEmployeeInput").value),
+        advance_date: document.getElementById("advDateInput").value,
+        amount: Number(document.getElementById("advAmountInput").value || 0),
+        comment: document.getElementById("advCommentInput").value.trim(),
+      };
+      try {
+        if (id) {
+          await api(`/api/advances/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+          showToast("Аванс обновлён");
+        } else {
+          await api("/api/advances", { method: "POST", body: JSON.stringify(payload) });
+          showToast("Аванс записан");
+        }
+        haptic("medium");
+        closeModal("advanceModal");
+        await Promise.all([loadAdvances(), loadPayroll()]);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("advDeleteBtn").addEventListener("click", async () => {
+      const id = document.getElementById("advIdInput").value;
+      if (!id) return;
+      try {
+        await api(`/api/advances/${id}`, { method: "DELETE" });
+        showToast("Аванс удалён");
+        closeModal("advanceModal");
+        await Promise.all([loadAdvances(), loadPayroll()]);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Detail modal
+    document.getElementById("detailCopyBtn").addEventListener("click", () => {
+      if (state.detailItem) copyText(buildEmployeeReport(state.detailItem));
+    });
+    document.getElementById("detailAddAdvBtn").addEventListener("click", () => {
+      const empId = state.detailItem ? state.detailItem.employee_id : null;
+      closeModal("detailModal");
+      openAdvanceModal(null, empId);
+    });
+
+    // Admin panel events
+    document.getElementById("addAccessForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await api("/api/admin/users", {
+          method: "POST",
+          body: JSON.stringify({
+            identifier: document.getElementById("accessIdentifierInput").value.trim(),
+            label: document.getElementById("accessLabelInput").value.trim(),
+            role: document.getElementById("accessRoleInput").value,
+          }),
+        });
+        document.getElementById("accessIdentifierInput").value = "";
+        document.getElementById("accessLabelInput").value = "";
+        haptic("medium");
+        showToast("Доступ выдан! Пользователь сможет войти по коду из Telegram.");
+        await loadAllowedUsers();
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("setupWebhookBtn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api("/api/admin/setup-webhook", { method: "POST" });
+        if (res.webhook && res.webhook.ok) {
+          haptic("medium");
+          showToast("Бот и кнопка меню успешно подключены!");
+        } else {
+          showToast("Ошибка настройки webhook: " + JSON.stringify(res.webhook));
+        }
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  bindEvents();
+  checkAuthAndBoot();
+})();
