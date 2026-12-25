@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Учёт зарплаты — Подённый табель и авансы</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=9" />
+  <link rel="stylesheet" href="/styles.css?v=11" />
 </head>
 <body>
   <!-- Экран загрузки -->
@@ -365,7 +365,7 @@
   </div>
 
   <!-- Модальное окно: Аванс -->
-  <div id="advanceModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="advanceModal" class="modal hidden" role="dialog" aria-modal="true" style="z-index: 60;">
     <div class="modal-backdrop" data-close-modal="advanceModal"></div>
     <div class="modal-sheet">
       <div class="modal-header">
@@ -476,24 +476,25 @@
         <button id="empCalNextMonth" class="icon-btn" type="button" aria-label="Следующий месяц">›</button>
       </div>
 
-      <div class="day-stats" style="margin-bottom: 10px;">
+      <div class="cal-stats-grid" style="margin-bottom: 10px;">
         <div class="mini-stat">
-          <span class="mini-stat-label">Работал</span>
-          <strong id="empCalWorked">0 дн.</strong>
-        </div>
-        <div class="mini-stat">
-          <span class="mini-stat-label">Не работал</span>
-          <strong id="empCalOff">0 дн.</strong>
-        </div>
-        <div class="mini-stat mini-stat-accent">
-          <span class="mini-stat-label">Начислено</span>
+          <span class="mini-stat-label">Начислено (<span id="empCalWorked">0 дн.</span>)</span>
           <strong id="empCalEarned">0 ₽</strong>
+        </div>
+        <div class="mini-stat">
+          <span class="mini-stat-label">Авансы</span>
+          <strong id="empCalAdvances" class="text-danger">0 ₽</strong>
+        </div>
+        <div class="mini-stat mini-stat-accent" style="grid-column: 1 / -1;">
+          <span class="mini-stat-label">Баланс за месяц</span>
+          <strong id="empCalBalance">0 ₽</strong>
         </div>
       </div>
 
-      <div class="segmented" style="margin-bottom: 10px;">
-        <button id="calModeQuickBtn" class="seg-btn active-worked" type="button">⚡ 1 тап (отметка)</button>
-        <button id="calModeEditBtn" class="seg-btn" type="button">✏️ Сумма и описание</button>
+      <div class="segmented segmented-3" style="margin-bottom: 10px;">
+        <button id="calModeQuickBtn" class="seg-btn active-worked" type="button">⚡ 1 тап</button>
+        <button id="calModeEditBtn" class="seg-btn" type="button">✏️ День</button>
+        <button id="calModeAdvBtn" class="seg-btn" type="button">💸 Аванс</button>
       </div>
 
       <p id="empCalHint" class="card-sub" style="margin: 0 0 8px; text-align: center;">
@@ -504,11 +505,18 @@
         <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span>
       </div>
       <div id="empCalGrid" class="cal-grid"></div>
+
+      <div id="empCalAdvSection" class="hidden" style="margin-top: 14px;">
+        <div class="section-header" style="margin-bottom: 6px;">
+          <span class="section-title">Авансы за месяц</span>
+        </div>
+        <div id="empCalAdvList" class="card-list"></div>
+      </div>
     </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=10"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>
