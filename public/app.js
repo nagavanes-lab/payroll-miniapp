@@ -14,7 +14,10 @@
     month: currentMonthStr(),
     currency: "₽",
     isAdmin: false,
+    isViewer: false,
     user: null,
+    viewerMonth: currentMonthStr(),
+    viewerData: null,
     employees: [],
     daySheet: null,
     payroll: null,
@@ -194,7 +197,7 @@
   // ---------- Screens ----------
 
   function showScreen(screenId) {
-    ["loadingScreen", "deniedScreen", "otpScreen", "app"].forEach((id) => {
+    ["loadingScreen", "deniedScreen", "otpScreen", "viewerApp", "app"].forEach((id) => {
       document.getElementById(id).classList.toggle("hidden", id !== screenId);
     });
   }
@@ -224,7 +227,15 @@
       if (res.status === "authenticated") {
         state.user = res.user;
         state.isAdmin = Boolean(res.is_admin);
+        state.isViewer = Boolean(res.is_viewer);
         state.currency = res.currency || "₽";
+
+        if (state.isViewer) {
+          showScreen("viewerApp");
+          await loadViewerCalendar();
+          return;
+        }
+
         document.getElementById("adminNavBtn").classList.toggle("hidden", !state.isAdmin);
         showScreen("app");
         updateLiveClock();
@@ -299,6 +310,13 @@
           .map((e) => `<option value="${e.id}">${escapeHtml(e.name)} (${formatMoney(e.daily_rate)}/день)</option>`)
           .join("")
       : `<option value="">Сначала добавьте сотрудника</option>`;
+
+    const accessEmpSel = document.getElementById("accessEmployeeInput");
+    if (accessEmpSel) {
+      accessEmpSel.innerHTML = state.employees.length
+        ? state.employees.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join("")
+        : `<option value="">Сначала добавьте сотрудника во вкладке «Люди»</option>`;
+    }
   }
 
   function renderDaySheet() {
@@ -709,7 +727,9 @@
           ? `<span class="badge pill-success">Владелец</span>`
           : u.role === "admin"
             ? `<span class="badge pill-warning">Админ</span>`
-            : `<span class="badge pill-muted">Доступ</span>`;
+            : u.role === "viewer"
+              ? `<span class="badge pill-muted">👁 ${escapeHtml(u.employee_name || "Просмотр")}</span>`
+              : `<span class="badge pill-muted">Доступ</span>`;
         const sessBadge = u.active_sessions > 0
           ? `<span class="badge pill-success">Авторизован</span>`
           : `<span class="badge pill-muted">Ждёт код</span>`;
@@ -749,6 +769,166 @@
         }
       });
     });
+  }
+
+  // ---------- Viewer Mode (Read-Only Personal Calendar) ----------
+
+  async function loadViewerCalendar() {
+    document.getElementById("viewerMonthLabel").textContent = formatMonthLabel(state.viewerMonth);
+    document.getElementById("viewerDayDetail").classList.add("hidden");
+    try {
+      state.viewerData = await api(`/api/my-calendar?month=${encodeURIComponent(state.viewerMonth)}`);
+      renderViewerCalendar();
+    } catch (err) {
+      document.getElementById("viewerCalGrid").innerHTML =
+        `<div class="empty-state" style="grid-column: 1 / -1;"><p>${escapeHtml(err.message)}</p></div>`;
+    }
+  }
+
+  function renderViewerCalendar() {
+    const data = state.viewerData;
+    if (!data) return;
+    const emp = data.employee;
+    const s = data.summary;
+
+    document.getElementById("viewerTitle").textContent = emp.name;
+    document.getElementById("viewerSubtitle").textContent =
+      `${emp.position ? `${emp.position} • ` : ""}ставка ${formatMoney(emp.daily_rate)}/день`;
+    document.getElementById("viewerWorkedDays").textContent = `${s.worked_days} дн.`;
+    document.getElementById("viewerEarned").textContent = formatMoney(s.earned_total);
+    document.getElementById("viewerAdvances").textContent =
+      s.advances_total > 0 ? `−${formatMoney(s.advances_total)}` : formatMoney(0);
+    document.getElementById("viewerBalance").textContent = formatMoney(s.balance);
+
+    const balCard = document.getElementById("viewerBalanceCard");
+    balCard.classList.toggle("mini-stat-danger", s.balance < 0);
+    balCard.classList.toggle("mini-stat-accent", s.balance >= 0);
+
+    const noteParts = [];
+    if (s.overtime_hours_total > 0) noteParts.push(`переработка +${formatMoney(s.overtime_pay_total)} (${s.overtime_hours_total} ч)`);
+    if (s.all_time_balance !== s.balance) noteParts.push(`общий баланс: ${formatMoney(s.all_time_balance)}`);
+    if (s.is_paid) noteParts.push("месяц закрыт ✓");
+    document.getElementById("viewerBalanceNote").textContent = noteParts.join(" • ");
+
+    const entriesByDate = {};
+    (data.entries || []).forEach((e) => { entriesByDate[e.work_date] = e; });
+
+    const advsByDate = {};
+    const advSumByDate = {};
+    (data.advances || []).forEach((a) => {
+      (advsByDate[a.advance_date] ||= []).push(a);
+      advSumByDate[a.advance_date] = (advSumByDate[a.advance_date] || 0) + Number(a.amount || 0);
+    });
+
+    const [y, m] = data.month.split("-").map(Number);
+    const firstDow = new Date(y, m - 1, 1).getDay();
+    const offset = (firstDow + 6) % 7;
+    const daysInMonth = new Date(y, m, 0).getDate();
+    const today = todayStr();
+
+    const cells = [];
+    for (let i = 0; i < offset; i++) cells.push(`<div class="cal-cell cal-cell-empty"></div>`);
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = `${y}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      const entry = entriesByDate[iso] || null;
+      const advDaySum = advSumByDate[iso] || 0;
+      const cls = ["cal-cell"];
+      if (iso === today) cls.push("cal-cell-today");
+
+      let amtText = "";
+      if (entry) {
+        if (entry.worked) {
+          cls.push("cal-cell-worked");
+          const hasCustom = Number(entry.daily_rate) !== Number(emp.daily_rate) || Number(entry.overtime_hours) > 0;
+          amtText = `${formatCompactAmt(entry.earned)}${hasCustom ? "*" : ""}`;
+        } else {
+          cls.push("cal-cell-off");
+          amtText = "вых";
+        }
+      }
+      const advBadge = advDaySum > 0 ? `<span class="cal-day-adv">−${formatCompactAmt(advDaySum)}</span>` : "";
+
+      cells.push(`
+        <button class="${cls.join(" ")}" type="button" data-vcal-date="${iso}">
+          <span class="cal-day-num">${day}</span>
+          ${amtText ? `<span class="cal-day-amt">${escapeHtml(amtText)}</span>` : ""}
+          ${advBadge}
+        </button>
+      `);
+    }
+
+    const grid = document.getElementById("viewerCalGrid");
+    grid.innerHTML = cells.join("");
+
+    grid.querySelectorAll("[data-vcal-date]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        haptic("light");
+        const iso = btn.dataset.vcalDate;
+        const entry = entriesByDate[iso] || null;
+        const dayAdvs = advsByDate[iso] || [];
+        const box = document.getElementById("viewerDayDetail");
+        box.classList.remove("hidden");
+
+        let statusHtml = `<span class="badge pill-muted">Нет отметки</span>`;
+        const tags = [];
+        let descHtml = "";
+        if (entry) {
+          if (entry.worked) {
+            statusHtml = `<span class="badge pill-success">+${formatMoney(entry.earned)}</span>`;
+            const sh = Number(entry.shift_hours || emp.shift_hours || 8);
+            const wh = Number(entry.worked_hours || sh);
+            if (wh > 0 && wh < sh) tags.push(`<span class="badge pill-warning">🕒 ${wh}/${sh}ч</span>`);
+            if (entry.overtime_hours > 0) {
+              tags.push(`<span class="badge pill-success">⏱ перераб. +${entry.overtime_hours}ч (+${formatMoney(entry.overtime_pay)})</span>`);
+            }
+          } else {
+            statusHtml = `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`;
+          }
+          if (entry.description) descHtml = `<p class="work-desc">${escapeHtml(entry.description)}</p>`;
+        }
+
+        const advLines = dayAdvs.map((a) =>
+          `<div class="adv-comment">💸 Аванс: <b class="text-danger">−${formatMoney(a.amount)}</b>${a.comment ? ` (${escapeHtml(a.comment)})` : ""}</div>`
+        ).join("");
+
+        box.innerHTML = `
+          <div class="card ${entry ? (entry.worked ? "card-worked" : "card-off") : ""}">
+            <div class="card-top">
+              <div>
+                <h3 class="card-title">${formatDayLabel(iso)}</h3>
+              </div>
+              ${statusHtml}
+            </div>
+            ${tags.length ? `<div class="card-tags">${tags.join("")}</div>` : ""}
+            ${descHtml}
+            ${advLines}
+          </div>
+        `;
+      });
+    });
+
+    const advSec = document.getElementById("viewerAdvSection");
+    const advList = document.getElementById("viewerAdvList");
+    const empAdvs = data.advances || [];
+    if (!empAdvs.length) {
+      advSec.classList.add("hidden");
+    } else {
+      advSec.classList.remove("hidden");
+      advList.innerHTML = empAdvs
+        .map((a) => `
+          <div class="card adv-card">
+            <div class="card-top">
+              <div>
+                <h3 class="card-title">📅 ${formatDateRu(a.advance_date)}</h3>
+                ${a.comment ? `<p class="card-sub">${escapeHtml(a.comment)}</p>` : ""}
+              </div>
+              <div class="card-amount text-danger">−${formatMoney(a.amount)}</div>
+            </div>
+          </div>
+        `)
+        .join("");
+    }
   }
 
   // ---------- Modals ----------
@@ -1605,11 +1785,37 @@
       await loadEmployeeCalendar();
     });
 
+    // Viewer month navigation
+    document.getElementById("viewerPrevMonth").addEventListener("click", async () => {
+      haptic("light");
+      state.viewerMonth = shiftMonth(state.viewerMonth, -1);
+      await loadViewerCalendar();
+    });
+    document.getElementById("viewerNextMonth").addEventListener("click", async () => {
+      haptic("light");
+      state.viewerMonth = shiftMonth(state.viewerMonth, 1);
+      await loadViewerCalendar();
+    });
+
     // Admin panel events
+    const roleSelect = document.getElementById("accessRoleInput");
+    const empField = document.getElementById("accessEmployeeField");
+    const syncRoleField = () => {
+      empField.classList.toggle("hidden", roleSelect.value !== "viewer");
+    };
+    roleSelect.addEventListener("change", syncRoleField);
+    syncRoleField();
+
     document.getElementById("addAccessForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
       if (btn.disabled) return;
+      const role = document.getElementById("accessRoleInput").value;
+      const empIdVal = document.getElementById("accessEmployeeInput").value;
+      if (role === "viewer" && !empIdVal) {
+        showToast("Выберите сотрудника для просмотра");
+        return;
+      }
       btn.disabled = true;
       try {
         await api("/api/admin/users", {
@@ -1617,13 +1823,14 @@
           body: JSON.stringify({
             identifier: document.getElementById("accessIdentifierInput").value.trim(),
             label: document.getElementById("accessLabelInput").value.trim(),
-            role: document.getElementById("accessRoleInput").value,
+            role,
+            employee_id: role === "viewer" ? Number(empIdVal) : null,
           }),
         });
         document.getElementById("accessIdentifierInput").value = "";
         document.getElementById("accessLabelInput").value = "";
         haptic("medium");
-        showToast("Доступ выдан! Пользователь сможет войти по коду из Telegram.");
+        showToast("Доступ выдан! Пользователь сможет войти по коду в чате.");
         await loadAllowedUsers();
       } catch (err) {
         showToast(err.message);
