@@ -1055,11 +1055,12 @@
       item.status === "worked" && item.worked_hours ? item.worked_hours : shiftH
     );
     document.getElementById("dayEntryRate").value = String(item.status === "worked" ? item.daily_rate : item.default_rate);
-    document.getElementById("dayOvertimeHours").value = String(item.status === "worked" ? (item.overtime_hours || 0) : 0);
-    const otRateVal = item.status === "worked" && item.overtime_rate
-      ? item.overtime_rate
-      : (item.default_overtime_rate || 0);
-    document.getElementById("dayOvertimeRate").value = String(otRateVal);
+    const otHrsVal = item.status === "worked" ? Number(item.overtime_hours || 0) : 0;
+    document.getElementById("dayOvertimeHours").value = otHrsVal > 0 ? String(otHrsVal) : "";
+    const otRateVal = item.status === "worked" && Number(item.overtime_rate) > 0
+      ? Number(item.overtime_rate)
+      : Number(item.default_overtime_rate || 0);
+    document.getElementById("dayOvertimeRate").value = otRateVal > 0 ? String(otRateVal) : "";
     document.getElementById("dayEntryDesc").value = item.description || "";
     document.getElementById("dayEntryClearBtn").classList.toggle("hidden", item.status === "unmarked");
     setDayModalStatus(forceWorked !== null ? forceWorked : item.status !== "off");
@@ -1073,7 +1074,8 @@
     document.getElementById("empPositionInput").value = emp ? emp.position : "";
     document.getElementById("empRateInput").value = emp ? emp.daily_rate : "";
     document.getElementById("empShiftHoursInput").value = emp ? (emp.shift_hours || 8) : "8";
-    document.getElementById("empOvertimeRateInput").value = emp ? (emp.overtime_rate || 0) : "";
+    const empOtVal = emp ? Number(emp.overtime_rate || 0) : 0;
+    document.getElementById("empOvertimeRateInput").value = empOtVal > 0 ? String(empOtVal) : "";
     document.getElementById("empNoteInput").value = emp ? emp.note : "";
     document.getElementById("empDeleteBtn").classList.toggle("hidden", !emp);
     showModal("employeeModal");
@@ -1386,6 +1388,20 @@
     });
     ["dayEntryRate", "dayOvertimeHours", "dayOvertimeRate"].forEach((id) => {
       document.getElementById(id).addEventListener("input", updateDayCalcPreview);
+    });
+
+    // Автоочистка "0" при фокусе на любом числовом поле, чтобы сразу писать сумму/часы
+    document.querySelectorAll('input[inputmode="decimal"]').forEach((input) => {
+      input.addEventListener("focus", () => {
+        const val = input.value.trim();
+        if (val === "0" || val === "0.0" || val === "0,0") {
+          input.value = "";
+        } else if (val !== "") {
+          setTimeout(() => {
+            try { input.select(); } catch (_) {}
+          }, 0);
+        }
+      });
     });
 
     // Day entry form
