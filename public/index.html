@@ -296,8 +296,19 @@
           <button id="statusOffBtn" class="seg-btn" type="button" data-worked="0">🚫 Не работал (0 ₽)</button>
         </div>
 
+        <div id="dayHoursBox" class="field">
+          <div class="section-header" style="margin: 0;">
+            <span id="dayWorkedHoursLabel" class="field-label">Отработано часов (из 8 ч)</span>
+            <div style="display:flex; gap:6px;">
+              <button id="halfDayBtn" class="btn btn-ghost btn-xs" type="button">½ дня</button>
+              <button id="fullDayBtn" class="btn btn-ghost btn-xs" type="button">Полный</button>
+            </div>
+          </div>
+          <input id="dayWorkedHours" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="8" />
+        </div>
+
         <label id="dayRateField" class="field">
-          <span class="field-label">Ставка за этот день *</span>
+          <span class="field-label">Начислено за смену (авторасчёт или вручную) *</span>
           <input id="dayEntryRate" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="5000" />
         </label>
 
@@ -344,10 +355,16 @@
           <span class="field-label">Должность / специальность</span>
           <input id="empPositionInput" class="input" type="text" placeholder="Например, Монтажник" />
         </label>
-        <label class="field">
-          <span class="field-label">Дневная ставка (за 1 рабочий день) *</span>
-          <input id="empRateInput" class="input" type="text" inputmode="decimal" autocomplete="off" required placeholder="5000" />
-        </label>
+        <div class="form-row">
+          <label class="field">
+            <span class="field-label">Дневная ставка *</span>
+            <input id="empRateInput" class="input" type="text" inputmode="decimal" autocomplete="off" required placeholder="5000" />
+          </label>
+          <label class="field">
+            <span class="field-label">Часов в полном дне</span>
+            <input id="empShiftHoursInput" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="8" value="8" />
+          </label>
+        </div>
         <label class="field">
           <span class="field-label">Ставка переработки (за 1 час, необязательно)</span>
           <input id="empOvertimeRateInput" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="500" />
@@ -517,6 +534,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=11"></script>
+  <script src="/app.js?v=12"></script>
 </body>
 </html>
