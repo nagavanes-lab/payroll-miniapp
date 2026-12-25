@@ -50,6 +50,61 @@
     </div>
   </div>
 
+  <!-- Экран: Режим просмотра для сотрудника (только свой календарь и зарплата) -->
+  <div id="viewerApp" class="app hidden" style="padding-bottom: 28px;">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div>
+          <h1 id="viewerTitle" class="app-title">Мой табель</h1>
+          <p id="viewerSubtitle" class="app-subtitle">Режим просмотра</p>
+        </div>
+        <span class="badge pill-muted">👁 Просмотр</span>
+      </div>
+
+      <div class="period-bar">
+        <button id="viewerPrevMonth" class="icon-btn" type="button" aria-label="Предыдущий месяц">‹</button>
+        <div id="viewerMonthLabel" class="period-label">—</div>
+        <button id="viewerNextMonth" class="icon-btn" type="button" aria-label="Следующий месяц">›</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <div class="cal-stats-grid" style="margin-bottom: 12px;">
+        <div class="mini-stat">
+          <span class="mini-stat-label">Начислено (<span id="viewerWorkedDays">0 дн.</span>)</span>
+          <strong id="viewerEarned">0 ₽</strong>
+        </div>
+        <div class="mini-stat">
+          <span class="mini-stat-label">Авансы</span>
+          <strong id="viewerAdvances" class="text-danger">0 ₽</strong>
+        </div>
+        <div id="viewerBalanceCard" class="mini-stat mini-stat-accent" style="grid-column: 1 / -1;">
+          <span class="mini-stat-label">Итого баланс за месяц</span>
+          <strong id="viewerBalance">0 ₽</strong>
+          <span id="viewerBalanceNote" class="mini-stat-label" style="margin-top: 2px;"></span>
+        </div>
+      </div>
+
+      <p class="card-sub" style="margin: 0 0 8px; text-align: center;">
+        Нажмите на любое число календаря, чтобы посмотреть подробности дня
+      </p>
+
+      <div class="cal-weekdays">
+        <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span>
+      </div>
+      <div id="viewerCalGrid" class="cal-grid"></div>
+
+      <div id="viewerDayDetail" class="hidden" style="margin-top: 14px;"></div>
+
+      <div id="viewerAdvSection" class="hidden" style="margin-top: 16px;">
+        <div class="section-header" style="margin-bottom: 6px;">
+          <h2 class="section-title">Полученные авансы за месяц</h2>
+        </div>
+        <div id="viewerAdvList" class="card-list"></div>
+      </div>
+    </main>
+  </div>
+
   <!-- Основное приложение -->
   <div id="app" class="app hidden">
     <header class="topbar">
@@ -200,9 +255,14 @@
             <label class="field">
               <span class="field-label">Права</span>
               <select id="accessRoleInput" class="input select-input">
+                <option value="viewer">👁 Только просмотр своей зарплаты</option>
                 <option value="user">Доступ к табелю и зарплате</option>
                 <option value="admin">Администратор (может добавлять людей)</option>
               </select>
+            </label>
+            <label id="accessEmployeeField" class="field">
+              <span class="field-label">Какого сотрудника показывать *</span>
+              <select id="accessEmployeeInput" class="input select-input"></select>
             </label>
             <button class="btn btn-primary btn-block" type="submit">+ Выдать доступ</button>
           </form>
@@ -522,6 +582,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=15"></script>
+  <script src="/app.js?v=16"></script>
 </body>
 </html>
