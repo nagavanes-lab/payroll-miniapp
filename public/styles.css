@@ -332,6 +332,19 @@ body {
   border-left: 4px solid var(--danger);
 }
 
+.card-guest {
+  border-left: 4px solid var(--warning);
+}
+
+.toggle-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text);
+  cursor: pointer;
+}
+
 .card-clickable {
   cursor: pointer;
   transition: transform 0.1s ease;
