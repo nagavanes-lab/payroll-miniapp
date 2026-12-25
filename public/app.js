@@ -94,6 +94,15 @@
     return p.length === 3 ? `${p[2]}.${p[1]}.${p[0]}` : isoDate;
   }
 
+  function parseAmount(raw) {
+    const cleaned = String(raw ?? "")
+      .replace(/[\s\u00A0]+/g, "")
+      .replace(",", ".");
+    if (cleaned === "") return NaN;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : NaN;
+  }
+
   function formatMoney(val) {
     const num = Number(val || 0);
     const sign = num < 0 ? "−" : "";
@@ -1008,7 +1017,14 @@
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
       if (btn.disabled) return;
+      const rateVal = state.dayModalWorked ? parseAmount(document.getElementById("dayEntryRate").value) : 0;
+      if (state.dayModalWorked && (Number.isNaN(rateVal) || rateVal < 0)) {
+        showToast("Введите корректную сумму ставки (например, 5000)");
+        return;
+      }
+      const origText = btn.textContent;
       btn.disabled = true;
+      btn.textContent = "Сохраняем...";
       try {
         await api("/api/day", {
           method: "PUT",
@@ -1016,7 +1032,7 @@
             employee_id: Number(document.getElementById("dayEntryEmpId").value),
             work_date: document.getElementById("dayEntryDate").value,
             worked: state.dayModalWorked,
-            daily_rate: state.dayModalWorked ? Number(document.getElementById("dayEntryRate").value || 0) : 0,
+            daily_rate: rateVal,
             description: document.getElementById("dayEntryDesc").value.trim(),
           }),
         });
@@ -1028,6 +1044,7 @@
         showToast(err.message);
       } finally {
         btn.disabled = false;
+        btn.textContent = origText;
       }
     });
 
@@ -1049,12 +1066,24 @@
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
       if (btn.disabled) return;
+      const empName = document.getElementById("empNameInput").value.trim();
+      const empRate = parseAmount(document.getElementById("empRateInput").value);
+      if (!empName) {
+        showToast("Укажите имя сотрудника");
+        return;
+      }
+      if (Number.isNaN(empRate) || empRate < 0) {
+        showToast("Введите корректную дневную ставку (например, 5000)");
+        return;
+      }
+      const origText = btn.textContent;
       btn.disabled = true;
+      btn.textContent = "Сохраняем...";
       const id = document.getElementById("empIdInput").value;
       const payload = {
-        name: document.getElementById("empNameInput").value.trim(),
+        name: empName,
         position: document.getElementById("empPositionInput").value.trim(),
-        daily_rate: Number(document.getElementById("empRateInput").value || 0),
+        daily_rate: empRate,
         note: document.getElementById("empNoteInput").value.trim(),
       };
       try {
@@ -1072,6 +1101,7 @@
         showToast(err.message);
       } finally {
         btn.disabled = false;
+        btn.textContent = origText;
       }
     });
 
@@ -1097,12 +1127,19 @@
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
       if (btn.disabled) return;
+      const advAmount = parseAmount(document.getElementById("advAmountInput").value);
+      if (Number.isNaN(advAmount) || advAmount <= 0) {
+        showToast("Введите сумму аванса больше 0 (например, 25000)");
+        return;
+      }
+      const origText = btn.textContent;
       btn.disabled = true;
+      btn.textContent = "Сохраняем...";
       const id = document.getElementById("advIdInput").value;
       const payload = {
         employee_id: Number(document.getElementById("advEmployeeInput").value),
         advance_date: document.getElementById("advDateInput").value,
-        amount: Number(document.getElementById("advAmountInput").value || 0),
+        amount: advAmount,
         comment: document.getElementById("advCommentInput").value.trim(),
       };
       try {
@@ -1120,6 +1157,7 @@
         showToast(err.message);
       } finally {
         btn.disabled = false;
+        btn.textContent = origText;
       }
     });
 
@@ -1182,12 +1220,24 @@
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
       if (btn.disabled) return;
+      const gName = document.getElementById("guestNameInput").value.trim();
+      const gRate = parseAmount(document.getElementById("guestRateInput").value);
+      if (!gName) {
+        showToast("Укажите имя разового работника");
+        return;
+      }
+      if (Number.isNaN(gRate) || gRate < 0) {
+        showToast("Введите корректную ставку (например, 4000)");
+        return;
+      }
+      const origText = btn.textContent;
       btn.disabled = true;
+      btn.textContent = "Сохраняем...";
       const id = document.getElementById("guestIdInput").value;
       const payload = {
         work_date: document.getElementById("guestDateInput").value,
-        name: document.getElementById("guestNameInput").value.trim(),
-        daily_rate: Number(document.getElementById("guestRateInput").value || 0),
+        name: gName,
+        daily_rate: gRate,
         description: document.getElementById("guestDescInput").value.trim(),
         is_paid: document.getElementById("guestPaidInput").checked,
       };
@@ -1206,6 +1256,7 @@
         showToast(err.message);
       } finally {
         btn.disabled = false;
+        btn.textContent = origText;
       }
     });
 
