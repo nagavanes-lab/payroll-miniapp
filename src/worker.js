@@ -1301,9 +1301,14 @@ export default {
             .all(),
         ]);
 
+        const empShiftById = Object.fromEntries(
+          (empsRes.results || []).map((e) => [e.id, round2(e.shift_hours || 8) || 8])
+        );
         const entriesByEmp = {};
         for (const r of entriesRes.results || []) {
           const worked = Boolean(r.worked);
+          const shiftH = empShiftById[r.employee_id] || 8;
+          const workedHours = worked ? (r.worked_hours && Number(r.worked_hours) > 0 ? round2(r.worked_hours) : shiftH) : 0;
           const otHours = worked ? round2(r.overtime_hours || 0) : 0;
           const otRate = worked ? round2(r.overtime_rate || 0) : 0;
           const otPay = round2(otHours * otRate);
@@ -1311,6 +1316,8 @@ export default {
           const item = {
             ...r,
             worked,
+            worked_hours: workedHours,
+            shift_hours: shiftH,
             overtime_hours: otHours,
             overtime_rate: otRate,
             overtime_pay: otPay,
