@@ -1223,6 +1223,65 @@
       }
     });
 
+    document.getElementById("migrateCloudBtn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (!tg || !tg.CloudStorage) {
+        showToast("Облако Telegram доступно только внутри Telegram");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Читаем данные из облака Telegram...";
+      try {
+        const cloudGet = (k) => new Promise((res, rej) => {
+          tg.CloudStorage.getItem(k, (err, val) => (err ? rej(err) : res(val || "")));
+        });
+        const cloudGetMany = (ks) => new Promise((res, rej) => {
+          if (!ks.length) return res({});
+          tg.CloudStorage.getItems(ks, (err, vals) => (err ? rej(err) : res(vals || {})));
+        });
+        const readCloudJson = async (baseKey, fallback) => {
+          const raw = await cloudGet(baseKey);
+          if (!raw) return fallback;
+          try {
+            const p = JSON.parse(raw);
+            if (p && p.__chunked && Number.isInteger(p.n)) {
+              const keys = [];
+              for (let i = 0; i < p.n; i++) keys.push(`${baseKey}_${i}`);
+              const map = await cloudGetMany(keys);
+              return JSON.parse(keys.map((k) => map[k] || "").join(""));
+            }
+            return p;
+          } catch (_) {
+            return fallback;
+          }
+        };
+
+        const employees = await readCloudJson("zp_employees", []);
+        const payouts = await readCloudJson("zp_payouts", {});
+        const months = await readCloudJson("zp_months", []);
+        const daysByMonth = {};
+        const advancesByMonth = {};
+        for (const m of months) {
+          const suf = m.replace("-", "_");
+          daysByMonth[m] = await readCloudJson(`zp_days_${suf}`, {});
+          advancesByMonth[m] = await readCloudJson(`zp_adv_${suf}`, []);
+        }
+
+        const res = await api("/api/admin/import-cloud", {
+          method: "POST",
+          body: JSON.stringify({ employees, payouts, daysByMonth, advancesByMonth }),
+        });
+        haptic("medium");
+        showToast(`Перенесено: сотрудников ${res.employees}, дней ${res.days}, авансов ${res.advances}`);
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message || "Ошибка переноса данных");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "📥 Перенести данные из старой версии";
+      }
+    });
+
     document.getElementById("setupWebhookBtn").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       const statusEl = document.getElementById("webhookStatus");
