@@ -82,6 +82,16 @@ async function ensureSchema(db) {
       chat_id INTEGER NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
+    `CREATE TABLE IF NOT EXISTS guest_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      work_date TEXT NOT NULL,
+      name TEXT NOT NULL,
+      daily_rate REAL NOT NULL DEFAULT 0,
+      description TEXT NOT NULL DEFAULT '',
+      is_paid INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_guest_date ON guest_entries(work_date)`,
     `CREATE INDEX IF NOT EXISTS idx_daily_date ON daily_entries(work_date)`,
     `CREATE INDEX IF NOT EXISTS idx_daily_emp ON daily_entries(employee_id)`,
     `CREATE INDEX IF NOT EXISTS idx_adv_date ON advances(advance_date)`,
@@ -176,12 +186,18 @@ async function verifyTelegramInitData(initData, botToken) {
 // ---------- Telegram Bot API helper ----------
 
 async function telegramApi(botToken, method, payload) {
-  const resp = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+  const cleanToken = String(botToken || "").trim();
+  const resp = await fetch(`https://api.telegram.org/bot${cleanToken}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload || {}),
   });
-  return resp.json();
+  const text = await resp.text();
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    return { ok: false, error_code: resp.status, description: text.slice(0, 200) };
+  }
 }
 
 // ---------- Access & Owner logic ----------
@@ -652,13 +668,14 @@ export default {
         const auth = await authenticateApi(request, env, true);
         if (auth.error) return auth.error;
 
-        const webhookUrl = `${url.origin}/api/telegram-webhook`;
+        const httpsOrigin = url.origin.replace(/^http:\/\//i, "https://");
+        const webhookUrl = `${httpsOrigin}/api/telegram-webhook`;
         const whRes = await telegramApi(env.BOT_TOKEN, "setWebhook", { url: webhookUrl });
         const menuRes = await telegramApi(env.BOT_TOKEN, "setChatMenuButton", {
           menu_button: {
             type: "web_app",
             text: "Табель и ЗП",
-            web_app: { url: url.origin },
+            web_app: { url: httpsOrigin },
           },
         });
         return jsonResp({ webhook: whRes, menu_button: menuRes, url: webhookUrl });
@@ -722,26 +739,36 @@ export default {
         return jsonResp({ deleted: true });
       }
 
-      // Daily sheet
+      // Daily sheet (постоянные сотрудники + разовые работники на этот день)
       if (path === "/api/day" && method === "GET") {
         const workDate = url.searchParams.get("date") || new Date().toISOString().slice(0, 10);
-        const { results } = await env.DB.prepare(
-          `SELECT
-             e.id AS employee_id, e.name, e.position, e.daily_rate AS default_rate, e.is_active,
-             d.id AS entry_id, d.worked, d.daily_rate AS entry_rate, d.description
-           FROM employees e
-           LEFT JOIN daily_entries d ON d.employee_id = e.id AND d.work_date = ?
-           ORDER BY e.name COLLATE NOCASE ASC`
-        )
-          .bind(workDate)
-          .all();
+        const [empRes, guestRes] = await Promise.all([
+          env.DB.prepare(
+            `SELECT
+               e.id AS employee_id, e.name, e.position, e.daily_rate AS default_rate, e.is_active,
+               d.id AS entry_id, d.worked, d.daily_rate AS entry_rate, d.description
+             FROM employees e
+             LEFT JOIN daily_entries d ON d.employee_id = e.id AND d.work_date = ?
+             ORDER BY e.name COLLATE NOCASE ASC`
+          )
+            .bind(workDate)
+            .all(),
+          env.DB.prepare(
+            `SELECT id, work_date, name, daily_rate, description, is_paid
+             FROM guest_entries
+             WHERE work_date = ?
+             ORDER BY id ASC`
+          )
+            .bind(workDate)
+            .all(),
+        ]);
 
         let worked_count = 0;
         let off_count = 0;
         let unmarked_count = 0;
         let day_total = 0;
 
-        const items = (results || []).map((r) => {
+        const items = (empRes.results || []).map((r) => {
           const hasEntry = r.entry_id !== null && r.entry_id !== undefined;
           if (!hasEntry) {
             unmarked_count++;
@@ -787,11 +814,76 @@ export default {
           };
         });
 
+        const guests = (guestRes.results || []).map((g) => {
+          const rate = round2(g.daily_rate);
+          day_total += rate;
+          worked_count++;
+          return {
+            id: g.id,
+            work_date: g.work_date,
+            name: g.name,
+            daily_rate: rate,
+            description: g.description || "",
+            is_paid: Boolean(g.is_paid),
+          };
+        });
+
         return jsonResp({
           date: workDate,
-          summary: { worked_count, off_count, unmarked_count, day_total: round2(day_total) },
+          summary: {
+            worked_count,
+            off_count,
+            unmarked_count,
+            guests_count: guests.length,
+            day_total: round2(day_total),
+          },
           items,
+          guests,
         });
+      }
+
+      // Guest (one-off) worker endpoints — не попадают в таблицу employees!
+      if (path === "/api/guests" && method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const name = String(body.name || "").trim();
+        const workDate = String(body.work_date || "").trim();
+        const rate = round2(body.daily_rate || 0);
+        const desc = String(body.description || "").trim();
+        const isPaid = body.is_paid ? 1 : 0;
+        if (!name || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
+          return jsonResp({ error: "Укажите имя и дату." }, 400);
+        }
+        if (rate < 0) return jsonResp({ error: "Ставка не может быть отрицательной." }, 400);
+        const res = await env.DB.prepare(
+          "INSERT INTO guest_entries (work_date, name, daily_rate, description, is_paid) VALUES (?, ?, ?, ?, ?)"
+        )
+          .bind(workDate, name, rate, desc, isPaid)
+          .run();
+        return jsonResp({ id: res.meta.last_row_id, work_date: workDate, name, daily_rate: rate, description: desc, is_paid: Boolean(isPaid) }, 201);
+      }
+
+      const guestMatch = path.match(/^\/api\/guests\/(\d+)$/);
+      if (guestMatch && method === "PUT") {
+        const gid = Number(guestMatch[1]);
+        const existing = await env.DB.prepare("SELECT * FROM guest_entries WHERE id = ?").bind(gid).first();
+        if (!existing) return jsonResp({ error: "Запись не найдена." }, 404);
+        const body = await request.json().catch(() => ({}));
+        const name = body.name !== undefined ? String(body.name).trim() : existing.name;
+        const rate = body.daily_rate !== undefined ? round2(body.daily_rate) : existing.daily_rate;
+        const desc = body.description !== undefined ? String(body.description).trim() : existing.description;
+        const isPaid = body.is_paid !== undefined ? (body.is_paid ? 1 : 0) : existing.is_paid;
+        await env.DB.prepare(
+          "UPDATE guest_entries SET name = ?, daily_rate = ?, description = ?, is_paid = ? WHERE id = ?"
+        )
+          .bind(name, rate, desc, isPaid, gid)
+          .run();
+        return jsonResp({ id: gid, name, daily_rate: rate, description: desc, is_paid: Boolean(isPaid) });
+      }
+
+      if (guestMatch && method === "DELETE") {
+        const gid = Number(guestMatch[1]);
+        await env.DB.prepare("DELETE FROM guest_entries WHERE id = ?").bind(gid).run();
+        return jsonResp({ deleted: true });
       }
 
       if (path === "/api/day" && method === "PUT") {
@@ -900,7 +992,7 @@ export default {
       // Payroll summary
       if (path === "/api/payroll" && method === "GET") {
         const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
-        const [empsRes, entriesRes, advsRes, allEarnedRes, allAdvRes, payoutsRes] = await Promise.all([
+        const [empsRes, entriesRes, advsRes, allEarnedRes, allAdvRes, payoutsRes, guestsRes] = await Promise.all([
           env.DB.prepare("SELECT id, name, position, daily_rate, is_active FROM employees ORDER BY name COLLATE NOCASE ASC").all(),
           env.DB.prepare(
             "SELECT id, employee_id, work_date, worked, daily_rate, description FROM daily_entries WHERE substr(work_date, 1, 7) = ? ORDER BY work_date DESC"
@@ -915,6 +1007,11 @@ export default {
           env.DB.prepare("SELECT employee_id, COALESCE(SUM(daily_rate), 0) AS total FROM daily_entries WHERE worked = 1 GROUP BY employee_id").all(),
           env.DB.prepare("SELECT employee_id, COALESCE(SUM(amount), 0) AS total FROM advances GROUP BY employee_id").all(),
           env.DB.prepare("SELECT * FROM payouts WHERE month = ?").bind(month).all(),
+          env.DB.prepare(
+            "SELECT id, work_date, name, daily_rate, description, is_paid FROM guest_entries WHERE substr(work_date, 1, 7) = ? ORDER BY work_date DESC, id DESC"
+          )
+            .bind(month)
+            .all(),
         ]);
 
         const entriesByEmp = {};
@@ -972,6 +1069,16 @@ export default {
           };
         });
 
+        const guests = (guestsRes.results || []).map((g) => ({
+          id: g.id,
+          work_date: g.work_date,
+          name: g.name,
+          daily_rate: round2(g.daily_rate),
+          description: g.description || "",
+          is_paid: Boolean(g.is_paid),
+        }));
+        const guests_total = round2(guests.reduce((s, g) => s + g.daily_rate, 0));
+
         return jsonResp({
           month,
           totals: {
@@ -981,8 +1088,11 @@ export default {
             earned_total: round2(sumEarned),
             advances_total: round2(sumAdv),
             balance_total: round2(sumBal),
+            guests_count: guests.length,
+            guests_total,
           },
           items,
+          guests,
         });
       }
 
