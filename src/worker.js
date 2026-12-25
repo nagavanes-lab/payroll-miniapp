@@ -116,7 +116,12 @@ function jsonResp(data, status = 200) {
 }
 
 function round2(n) {
-  return Math.round(Number(n || 0) * 100) / 100;
+  if (typeof n === "string") {
+    n = n.replace(/\s+/g, "").replace(",", ".");
+  }
+  const num = Number(n || 0);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
 }
 
 function normalizeUsername(raw) {
