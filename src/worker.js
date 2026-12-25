@@ -1,0 +1,1018 @@
+/**
+ * Cloudflare Worker + D1:
+ * - Подённый учёт зарплаты, ежедневный табель (работал / не работал + описание) и авансы
+ * - Админ-панель управления доступом (добавление/удаление по @username и Telegram ID)
+ * - Двухфакторный вход по одноразовому 6-значному коду, отправляемому в Telegram
+ * - Telegram Bot Webhook (/start, привязка chat_id, кнопка Mini App)
+ */
+
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 дней
+const OTP_TTL_MS = 5 * 60 * 1000; // 5 минут
+
+let schemaReady = false;
+
+async function ensureSchema(db) {
+  if (schemaReady) return;
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS employees (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      position TEXT NOT NULL DEFAULT '',
+      daily_rate REAL NOT NULL DEFAULT 0,
+      note TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE TABLE IF NOT EXISTS daily_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      work_date TEXT NOT NULL,
+      worked INTEGER NOT NULL DEFAULT 1,
+      daily_rate REAL NOT NULL DEFAULT 0,
+      description TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(employee_id, work_date),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    )`,
+    `CREATE TABLE IF NOT EXISTS advances (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      advance_date TEXT NOT NULL,
+      amount REAL NOT NULL,
+      comment TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    )`,
+    `CREATE TABLE IF NOT EXISTS payouts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL,
+      month TEXT NOT NULL,
+      earned_snapshot REAL NOT NULL DEFAULT 0,
+      advances_snapshot REAL NOT NULL DEFAULT 0,
+      balance_snapshot REAL NOT NULL DEFAULT 0,
+      paid_at TEXT NOT NULL,
+      UNIQUE(employee_id, month),
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    )`,
+    `CREATE TABLE IF NOT EXISTS allowed_users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      telegram_id INTEGER,
+      username TEXT,
+      label TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'user',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE TABLE IF NOT EXISTS otp_codes (
+      telegram_id INTEGER PRIMARY KEY,
+      code TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
+    )`,
+    `CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      telegram_id INTEGER NOT NULL,
+      username TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS telegram_profiles (
+      telegram_id INTEGER PRIMARY KEY,
+      username TEXT NOT NULL DEFAULT '',
+      first_name TEXT NOT NULL DEFAULT '',
+      chat_id INTEGER NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_daily_date ON daily_entries(work_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_daily_emp ON daily_entries(employee_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_adv_date ON advances(advance_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_adv_emp ON advances(employee_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_allowed_tid ON allowed_users(telegram_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_allowed_uname ON allowed_users(username)`,
+  ];
+  await db.batch(statements.map((sql) => db.prepare(sql)));
+  schemaReady = true;
+}
+
+// ---------- Utilities ----------
+
+function jsonResp(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+function round2(n) {
+  return Math.round(Number(n || 0) * 100) / 100;
+}
+
+function normalizeUsername(raw) {
+  if (!raw) return "";
+  return String(raw).trim().replace(/^@+/, "").toLowerCase();
+}
+
+function generateOtpCode() {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
+
+function generateSessionToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// ---------- Telegram initData HMAC-SHA256 verification ----------
+
+async function hmacSha256(keyBytes, messageStr) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(messageStr));
+  return new Uint8Array(sig);
+}
+
+function toHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function verifyTelegramInitData(initData, botToken) {
+  if (!initData || !botToken) return null;
+  const params = new URLSearchParams(initData);
+  const hash = params.get("hash");
+  if (!hash) return null;
+
+  const pairs = [];
+  for (const [k, v] of params.entries()) {
+    if (k !== "hash") pairs.push(`${k}=${v}`);
+  }
+  pairs.sort();
+  const dataCheckString = pairs.join("\n");
+
+  const secretKey = await hmacSha256(new TextEncoder().encode("WebAppData"), botToken);
+  const computed = toHex(await hmacSha256(secretKey, dataCheckString));
+  if (computed !== hash) return null;
+
+  const userRaw = params.get("user");
+  const user = userRaw ? JSON.parse(userRaw) : null;
+  if (!user || !user.id) return null;
+
+  return {
+    id: Number(user.id),
+    username: normalizeUsername(user.username || ""),
+    first_name: user.first_name || "",
+    last_name: user.last_name || "",
+  };
+}
+
+// ---------- Telegram Bot API helper ----------
+
+async function telegramApi(botToken, method, payload) {
+  const resp = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload || {}),
+  });
+  return resp.json();
+}
+
+// ---------- Access & Owner logic ----------
+
+function isEnvOwner(env, tgUser) {
+  const ownerId = env.OWNER_TELEGRAM_ID ? Number(String(env.OWNER_TELEGRAM_ID).trim()) : null;
+  const ownerUname = normalizeUsername(env.OWNER_USERNAME || "");
+  if (ownerId && tgUser.id === ownerId) return true;
+  if (ownerUname && tgUser.username && tgUser.username === ownerUname) return true;
+  return false;
+}
+
+async function resolveAllowedUser(db, env, tgUser) {
+  // 1. Если прописан владелец в переменных окружения — гарантируем запись в allowed_users
+  if (isEnvOwner(env, tgUser)) {
+    let row = await db
+      .prepare("SELECT * FROM allowed_users WHERE telegram_id = ? OR (username != '' AND username = ?) LIMIT 1")
+      .bind(tgUser.id, tgUser.username || "__none__")
+      .first();
+    if (!row) {
+      await db
+        .prepare("INSERT INTO allowed_users (telegram_id, username, label, role) VALUES (?, ?, ?, 'owner')")
+        .bind(tgUser.id, tgUser.username, tgUser.first_name || "Владелец")
+        .run();
+      row = await db.prepare("SELECT * FROM allowed_users WHERE telegram_id = ? LIMIT 1").bind(tgUser.id).first();
+    } else if (row.role !== "owner" || row.telegram_id !== tgUser.id || row.username !== tgUser.username) {
+      await db
+        .prepare("UPDATE allowed_users SET telegram_id = ?, username = ?, role = 'owner' WHERE id = ?")
+        .bind(tgUser.id, tgUser.username, row.id)
+        .run();
+      row = await db.prepare("SELECT * FROM allowed_users WHERE id = ?").bind(row.id).first();
+    }
+    return row;
+  }
+
+  // 2. Если база allowed_users ещё полностью пустая и OWNER_* не заданы — первый вошедший становится владельцем!
+  const countRow = await db.prepare("SELECT COUNT(*) AS cnt FROM allowed_users").first();
+  if ((!env.OWNER_TELEGRAM_ID && !env.OWNER_USERNAME) && countRow && countRow.cnt === 0) {
+    await db
+      .prepare("INSERT INTO allowed_users (telegram_id, username, label, role) VALUES (?, ?, ?, 'owner')")
+      .bind(tgUser.id, tgUser.username, tgUser.first_name || "Владелец")
+      .run();
+    return db.prepare("SELECT * FROM allowed_users WHERE telegram_id = ? LIMIT 1").bind(tgUser.id).first();
+  }
+
+  // 3. Поиск по telegram_id или @username
+  let row = await db
+    .prepare("SELECT * FROM allowed_users WHERE telegram_id = ? LIMIT 1")
+    .bind(tgUser.id)
+    .first();
+
+  if (!row && tgUser.username) {
+    row = await db
+      .prepare("SELECT * FROM allowed_users WHERE username = ? LIMIT 1")
+      .bind(tgUser.username)
+      .first();
+    // При первом визите привязываем telegram_id к найденному @username
+    if (row) {
+      await db
+        .prepare("UPDATE allowed_users SET telegram_id = ?, label = CASE WHEN label = '' THEN ? ELSE label END WHERE id = ?")
+        .bind(tgUser.id, tgUser.first_name || "", row.id)
+        .run();
+      row.telegram_id = tgUser.id;
+    }
+  } else if (row && tgUser.username && row.username !== tgUser.username) {
+    await db.prepare("UPDATE allowed_users SET username = ? WHERE id = ?").bind(tgUser.username, row.id).run();
+    row.username = tgUser.username;
+  }
+
+  return row || null;
+}
+
+async function verifySession(db, token, telegramId) {
+  if (!token) return null;
+  const now = Date.now();
+  const sess = await db
+    .prepare("SELECT * FROM sessions WHERE token = ? AND telegram_id = ? AND expires_at > ?")
+    .bind(token, telegramId, now)
+    .first();
+  return sess || null;
+}
+
+async function authenticateApi(request, env, requireAdmin = false) {
+  if (!env.BOT_TOKEN) {
+    return { error: jsonResp({ error: "BOT_TOKEN не настроен в переменных Cloudflare Worker." }, 500) };
+  }
+  const initData = request.headers.get("X-Telegram-Init-Data") || "";
+  const tgUser = await verifyTelegramInitData(initData, env.BOT_TOKEN);
+  if (!tgUser) {
+    return { error: jsonResp({ error: "Откройте приложение внутри Telegram." }, 401) };
+  }
+
+  const allowed = await resolveAllowedUser(env.DB, env, tgUser);
+  if (!allowed) {
+    return {
+      error: jsonResp(
+        {
+          error: "Доступ закрыт. Обратитесь к администратору.",
+          code: "NOT_ALLOWED",
+          user: tgUser,
+        },
+        403
+      ),
+    };
+  }
+
+  const sessionToken = request.headers.get("X-Session-Token") || "";
+  const session = await verifySession(env.DB, sessionToken, tgUser.id);
+  if (!session) {
+    return {
+      error: jsonResp(
+        {
+          error: "Требуется подтверждение входа кодом из Telegram.",
+          code: "OTP_REQUIRED",
+          user: tgUser,
+          role: allowed.role,
+        },
+        401
+      ),
+    };
+  }
+
+  if (requireAdmin && allowed.role !== "owner" && allowed.role !== "admin") {
+    return { error: jsonResp({ error: "Требуются права администратора." }, 403) };
+  }
+
+  return { tgUser, allowed, session };
+}
+
+// ---------- Telegram Webhook Handler ----------
+
+async function handleTelegramWebhook(request, env, origin) {
+  if (!env.BOT_TOKEN) return jsonResp({ ok: false, error: "No BOT_TOKEN" }, 500);
+  const update = await request.json().catch(() => ({}));
+  const msg = update.message;
+  if (!msg || !msg.from || !msg.chat) return jsonResp({ ok: true });
+
+  const from = msg.from;
+  const chatId = msg.chat.id;
+  const tid = Number(from.id);
+  const uname = normalizeUsername(from.username || "");
+  const firstName = from.first_name || "";
+  const text = (msg.text || "").trim();
+
+  // Сохраняем профиль, чтобы бот знал chat_id пользователя для отправки кодов
+  await env.DB.prepare(
+    `INSERT INTO telegram_profiles (telegram_id, username, first_name, chat_id, updated_at)
+     VALUES (?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(telegram_id) DO UPDATE SET
+       username = excluded.username,
+       first_name = excluded.first_name,
+       chat_id = excluded.chat_id,
+       updated_at = excluded.updated_at`
+  )
+    .bind(tid, uname, firstName, chatId)
+    .run();
+
+  if (text.startsWith("/myid")) {
+    await telegramApi(env.BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      parse_mode: "HTML",
+      text: `Ваш Telegram ID: <code>${tid}</code>` + (uname ? `\nUsername: <code>@${uname}</code>` : ""),
+    });
+    return jsonResp({ ok: true });
+  }
+
+  if (text.startsWith("/start")) {
+    const allowed = await resolveAllowedUser(env.DB, env, {
+      id: tid,
+      username: uname,
+      first_name: firstName,
+    });
+
+    if (!allowed) {
+      await telegramApi(env.BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        parse_mode: "HTML",
+        text:
+          `👋 Здравствуйте, ${firstName || "пользователь"}!\n\n` +
+          `⛔ У вас пока нет доступа к приложению учёта зарплаты.\n` +
+          `Передайте администратору ваш ID или @username:\n` +
+          `ID: <code>${tid}</code>` +
+          (uname ? `\nUsername: <code>@${uname}</code>` : ""),
+      });
+      return jsonResp({ ok: true });
+    }
+
+    await telegramApi(env.BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      parse_mode: "HTML",
+      text:
+        `👋 <b>Учёт зарплаты и табель работ</b>\n\n` +
+        `Нажмите кнопку ниже, чтобы открыть приложение. При первом входе потребуется подтверждение по 6-значному коду, который придёт прямо в этот чат.`,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "📊 Открыть учёт зарплаты",
+              web_app: { url: origin },
+            },
+          ],
+        ],
+      },
+    });
+    return jsonResp({ ok: true });
+  }
+
+  return jsonResp({ ok: true });
+}
+
+// ---------- Main Worker Fetch ----------
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    // Статические файлы Mini App
+    if (!path.startsWith("/api/")) {
+      return env.ASSETS.fetch(request);
+    }
+
+    try {
+      if (!env.DB) {
+        return jsonResp({ error: "База данных D1 (binding DB) не подключена к Worker." }, 500);
+      }
+      await ensureSchema(env.DB);
+
+      if (path === "/api/health") {
+        return jsonResp({ ok: true, bot_configured: Boolean(env.BOT_TOKEN) });
+      }
+
+      if (path === "/api/telegram-webhook" && method === "POST") {
+        return handleTelegramWebhook(request, env, url.origin);
+      }
+
+      // ---------- Auth & OTP endpoints ----------
+
+      if (path === "/api/auth/status" && method === "GET") {
+        if (!env.BOT_TOKEN) {
+          return jsonResp({ error: "BOT_TOKEN не настроен в Cloudflare." }, 500);
+        }
+        const initData = request.headers.get("X-Telegram-Init-Data") || "";
+        const tgUser = await verifyTelegramInitData(initData, env.BOT_TOKEN);
+        if (!tgUser) {
+          return jsonResp({ status: "no_telegram", error: "Откройте приложение внутри Telegram." }, 401);
+        }
+
+        const allowed = await resolveAllowedUser(env.DB, env, tgUser);
+        if (!allowed) {
+          return jsonResp({
+            status: "not_allowed",
+            user: tgUser,
+          });
+        }
+
+        const sessionToken = request.headers.get("X-Session-Token") || "";
+        const session = await verifySession(env.DB, sessionToken, tgUser.id);
+        if (!session) {
+          return jsonResp({
+            status: "otp_required",
+            user: tgUser,
+            role: allowed.role,
+          });
+        }
+
+        return jsonResp({
+          status: "authenticated",
+          user: tgUser,
+          role: allowed.role,
+          is_admin: allowed.role === "owner" || allowed.role === "admin",
+          currency: env.CURRENCY || "₽",
+        });
+      }
+
+      if (path === "/api/auth/request-code" && method === "POST") {
+        if (!env.BOT_TOKEN) {
+          return jsonResp({ error: "BOT_TOKEN не настроен." }, 500);
+        }
+        const initData = request.headers.get("X-Telegram-Init-Data") || "";
+        const tgUser = await verifyTelegramInitData(initData, env.BOT_TOKEN);
+        if (!tgUser) return jsonResp({ error: "Откройте приложение внутри Telegram." }, 401);
+
+        const allowed = await resolveAllowedUser(env.DB, env, tgUser);
+        if (!allowed) return jsonResp({ error: "Доступ закрыт." }, 403);
+
+        const code = generateOtpCode();
+        const expiresAt = Date.now() + OTP_TTL_MS;
+
+        await env.DB.prepare(
+          `INSERT INTO otp_codes (telegram_id, code, expires_at, attempts)
+           VALUES (?, ?, ?, 0)
+           ON CONFLICT(telegram_id) DO UPDATE SET
+             code = excluded.code,
+             expires_at = excluded.expires_at,
+             attempts = 0`
+        )
+          .bind(tgUser.id, code, expiresAt)
+          .run();
+
+        const sendRes = await telegramApi(env.BOT_TOKEN, "sendMessage", {
+          chat_id: tgUser.id,
+          parse_mode: "HTML",
+          text:
+            `🔐 <b>Код для входа в «Учёт зарплаты»:</b>\n\n` +
+            `<code>${code}</code>\n\n` +
+            `Код действует 5 минут. Никому его не сообщайте.`,
+        });
+
+        if (!sendRes.ok) {
+          const desc = sendRes.description || "";
+          if (desc.toLowerCase().includes("initiate") || sendRes.error_code === 403) {
+            return jsonResp(
+              {
+                error:
+                  "Бот не может написать вам первым. Закройте окно, нажмите /start в чате с ботом и снова запросите код.",
+              },
+              400
+            );
+          }
+          return jsonResp({ error: `Не удалось отправить код в Telegram: ${desc}` }, 502);
+        }
+
+        return jsonResp({ sent: true, expires_in_sec: 300 });
+      }
+
+      if (path === "/api/auth/verify-code" && method === "POST") {
+        if (!env.BOT_TOKEN) return jsonResp({ error: "BOT_TOKEN не настроен." }, 500);
+        const initData = request.headers.get("X-Telegram-Init-Data") || "";
+        const tgUser = await verifyTelegramInitData(initData, env.BOT_TOKEN);
+        if (!tgUser) return jsonResp({ error: "Откройте приложение внутри Telegram." }, 401);
+
+        const allowed = await resolveAllowedUser(env.DB, env, tgUser);
+        if (!allowed) return jsonResp({ error: "Доступ закрыт." }, 403);
+
+        const body = await request.json().catch(() => ({}));
+        const inputCode = String(body.code || "").replace(/\s+/g, "");
+        if (!inputCode) return jsonResp({ error: "Введите 6-значный код." }, 400);
+
+        const otp = await env.DB.prepare("SELECT * FROM otp_codes WHERE telegram_id = ?")
+          .bind(tgUser.id)
+          .first();
+
+        if (!otp || otp.expires_at < Date.now()) {
+          return jsonResp({ error: "Код истёк или не запрашивался. Запросите новый код." }, 400);
+        }
+        if (otp.attempts >= 5) {
+          return jsonResp({ error: "Слишком много неверных попыток. Запросите новый код." }, 429);
+        }
+        if (otp.code !== inputCode) {
+          await env.DB.prepare("UPDATE otp_codes SET attempts = attempts + 1 WHERE telegram_id = ?")
+            .bind(tgUser.id)
+            .run();
+          return jsonResp({ error: "Неверный код. Проверьте сообщение в Telegram." }, 400);
+        }
+
+        // Код верный — удаляем OTP и выдаём сессию
+        await env.DB.prepare("DELETE FROM otp_codes WHERE telegram_id = ?").bind(tgUser.id).run();
+        const token = generateSessionToken();
+        const now = Date.now();
+        await env.DB.prepare(
+          "INSERT INTO sessions (token, telegram_id, username, created_at, expires_at) VALUES (?, ?, ?, ?, ?)"
+        )
+          .bind(token, tgUser.id, tgUser.username, now, now + SESSION_TTL_MS)
+          .run();
+
+        return jsonResp({
+          authenticated: true,
+          session_token: token,
+          role: allowed.role,
+          is_admin: allowed.role === "owner" || allowed.role === "admin",
+        });
+      }
+
+      // ---------- Admin Panel API ----------
+
+      if (path === "/api/admin/users" && method === "GET") {
+        const auth = await authenticateApi(request, env, true);
+        if (auth.error) return auth.error;
+
+        const { results } = await env.DB.prepare(
+          `SELECT
+             u.id, u.telegram_id, u.username, u.label, u.role, u.created_at,
+             (SELECT COUNT(*) FROM sessions s WHERE s.telegram_id = u.telegram_id AND s.expires_at > ?) AS active_sessions
+           FROM allowed_users u
+           ORDER BY CASE u.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.id ASC`
+        )
+          .bind(Date.now())
+          .all();
+
+        return jsonResp({ items: results || [] });
+      }
+
+      if (path === "/api/admin/users" && method === "POST") {
+        const auth = await authenticateApi(request, env, true);
+        if (auth.error) return auth.error;
+
+        const body = await request.json().catch(() => ({}));
+        const rawTarget = String(body.identifier || "").trim();
+        const label = String(body.label || "").trim();
+        const role = body.role === "admin" ? "admin" : "user";
+
+        if (!rawTarget) {
+          return jsonResp({ error: "Укажите @username или Telegram ID." }, 400);
+        }
+
+        let telegramId = null;
+        let username = "";
+        if (/^\d+$/.test(rawTarget)) {
+          telegramId = Number(rawTarget);
+        } else {
+          username = normalizeUsername(rawTarget);
+          if (!username || !/^[a-z0-9_]{3,64}$/.test(username)) {
+            return jsonResp({ error: "Некорректный @username или числовой ID." }, 400);
+          }
+        }
+
+        // Проверка на дубль
+        const existing = telegramId
+          ? await env.DB.prepare("SELECT id FROM allowed_users WHERE telegram_id = ?").bind(telegramId).first()
+          : await env.DB.prepare("SELECT id FROM allowed_users WHERE username = ?").bind(username).first();
+        if (existing) {
+          return jsonResp({ error: "Этот пользователь уже есть в списке доступа." }, 400);
+        }
+
+        // Если этот пользователь уже нажимал /start — сразу подтянем его telegram_id / username
+        if (!telegramId && username) {
+          const prof = await env.DB.prepare("SELECT telegram_id, first_name FROM telegram_profiles WHERE username = ?")
+            .bind(username)
+            .first();
+          if (prof) telegramId = prof.telegram_id;
+        }
+
+        const res = await env.DB.prepare(
+          "INSERT INTO allowed_users (telegram_id, username, label, role) VALUES (?, ?, ?, ?)"
+        )
+          .bind(telegramId, username, label, role)
+          .run();
+
+        const created = await env.DB.prepare("SELECT * FROM allowed_users WHERE id = ?")
+          .bind(res.meta.last_row_id)
+          .first();
+        return jsonResp(created, 201);
+      }
+
+      const adminUserMatch = path.match(/^\/api\/admin\/users\/(\d+)$/);
+      if (adminUserMatch && method === "DELETE") {
+        const auth = await authenticateApi(request, env, true);
+        if (auth.error) return auth.error;
+
+        const targetId = Number(adminUserMatch[1]);
+        const target = await env.DB.prepare("SELECT * FROM allowed_users WHERE id = ?").bind(targetId).first();
+        if (!target) return jsonResp({ error: "Пользователь не найден." }, 404);
+        if (target.role === "owner") {
+          return jsonResp({ error: "Нельзя удалить главного владельца." }, 400);
+        }
+
+        await env.DB.prepare("DELETE FROM allowed_users WHERE id = ?").bind(targetId).run();
+        if (target.telegram_id) {
+          await env.DB.prepare("DELETE FROM sessions WHERE telegram_id = ?").bind(target.telegram_id).run();
+          await env.DB.prepare("DELETE FROM otp_codes WHERE telegram_id = ?").bind(target.telegram_id).run();
+        }
+        return jsonResp({ deleted: true });
+      }
+
+      if (path === "/api/admin/setup-webhook" && method === "POST") {
+        const auth = await authenticateApi(request, env, true);
+        if (auth.error) return auth.error;
+
+        const webhookUrl = `${url.origin}/api/telegram-webhook`;
+        const whRes = await telegramApi(env.BOT_TOKEN, "setWebhook", { url: webhookUrl });
+        const menuRes = await telegramApi(env.BOT_TOKEN, "setChatMenuButton", {
+          menu_button: {
+            type: "web_app",
+            text: "Табель и ЗП",
+            web_app: { url: url.origin },
+          },
+        });
+        return jsonResp({ webhook: whRes, menu_button: menuRes, url: webhookUrl });
+      }
+
+      // ---------- Protected Payroll API ----------
+
+      const auth = await authenticateApi(request, env, false);
+      if (auth.error) return auth.error;
+
+      // Employees
+      if (path === "/api/employees" && method === "GET") {
+        const { results } = await env.DB.prepare(
+          "SELECT id, name, position, daily_rate, note, is_active, created_at FROM employees ORDER BY name COLLATE NOCASE ASC"
+        ).all();
+        return jsonResp({ items: results || [] });
+      }
+
+      if (path === "/api/employees" && method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const name = String(body.name || "").trim();
+        if (!name) return jsonResp({ error: "Укажите имя сотрудника." }, 400);
+        const dailyRate = round2(body.daily_rate || 0);
+        if (dailyRate < 0) return jsonResp({ error: "Дневная ставка не может быть отрицательной." }, 400);
+        const res = await env.DB.prepare(
+          "INSERT INTO employees (name, position, daily_rate, note) VALUES (?, ?, ?, ?)"
+        )
+          .bind(name, String(body.position || "").trim(), dailyRate, String(body.note || "").trim())
+          .run();
+        const created = await env.DB.prepare("SELECT * FROM employees WHERE id = ?")
+          .bind(res.meta.last_row_id)
+          .first();
+        return jsonResp(created, 201);
+      }
+
+      const empMatch = path.match(/^\/api\/employees\/(\d+)$/);
+      if (empMatch && method === "PUT") {
+        const empId = Number(empMatch[1]);
+        const existing = await env.DB.prepare("SELECT * FROM employees WHERE id = ?").bind(empId).first();
+        if (!existing) return jsonResp({ error: "Сотрудник не найден." }, 404);
+        const body = await request.json().catch(() => ({}));
+        const name = body.name !== undefined ? String(body.name).trim() : existing.name;
+        const pos = body.position !== undefined ? String(body.position).trim() : existing.position;
+        const rate = body.daily_rate !== undefined ? round2(body.daily_rate) : existing.daily_rate;
+        const note = body.note !== undefined ? String(body.note).trim() : existing.note;
+        await env.DB.prepare("UPDATE employees SET name = ?, position = ?, daily_rate = ?, note = ? WHERE id = ?")
+          .bind(name, pos, rate, note, empId)
+          .run();
+        const updated = await env.DB.prepare("SELECT * FROM employees WHERE id = ?").bind(empId).first();
+        return jsonResp(updated);
+      }
+
+      if (empMatch && method === "DELETE") {
+        const empId = Number(empMatch[1]);
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM daily_entries WHERE employee_id = ?").bind(empId),
+          env.DB.prepare("DELETE FROM advances WHERE employee_id = ?").bind(empId),
+          env.DB.prepare("DELETE FROM payouts WHERE employee_id = ?").bind(empId),
+          env.DB.prepare("DELETE FROM employees WHERE id = ?").bind(empId),
+        ]);
+        return jsonResp({ deleted: true });
+      }
+
+      // Daily sheet
+      if (path === "/api/day" && method === "GET") {
+        const workDate = url.searchParams.get("date") || new Date().toISOString().slice(0, 10);
+        const { results } = await env.DB.prepare(
+          `SELECT
+             e.id AS employee_id, e.name, e.position, e.daily_rate AS default_rate, e.is_active,
+             d.id AS entry_id, d.worked, d.daily_rate AS entry_rate, d.description
+           FROM employees e
+           LEFT JOIN daily_entries d ON d.employee_id = e.id AND d.work_date = ?
+           ORDER BY e.name COLLATE NOCASE ASC`
+        )
+          .bind(workDate)
+          .all();
+
+        let worked_count = 0;
+        let off_count = 0;
+        let unmarked_count = 0;
+        let day_total = 0;
+
+        const items = (results || []).map((r) => {
+          const hasEntry = r.entry_id !== null && r.entry_id !== undefined;
+          if (!hasEntry) {
+            unmarked_count++;
+            return {
+              employee_id: r.employee_id,
+              name: r.name,
+              position: r.position,
+              default_rate: round2(r.default_rate),
+              status: "unmarked",
+              worked: null,
+              daily_rate: round2(r.default_rate),
+              earned: 0,
+              description: "",
+            };
+          }
+          if (r.worked) {
+            worked_count++;
+            const rate = round2(r.entry_rate);
+            day_total += rate;
+            return {
+              employee_id: r.employee_id,
+              name: r.name,
+              position: r.position,
+              default_rate: round2(r.default_rate),
+              status: "worked",
+              worked: true,
+              daily_rate: rate,
+              earned: rate,
+              description: r.description || "",
+            };
+          }
+          off_count++;
+          return {
+            employee_id: r.employee_id,
+            name: r.name,
+            position: r.position,
+            default_rate: round2(r.default_rate),
+            status: "off",
+            worked: false,
+            daily_rate: 0,
+            earned: 0,
+            description: r.description || "",
+          };
+        });
+
+        return jsonResp({
+          date: workDate,
+          summary: { worked_count, off_count, unmarked_count, day_total: round2(day_total) },
+          items,
+        });
+      }
+
+      if (path === "/api/day" && method === "PUT") {
+        const body = await request.json().catch(() => ({}));
+        const empId = Number(body.employee_id);
+        const workDate = String(body.work_date || "").trim();
+        if (!empId || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
+          return jsonResp({ error: "Укажите сотрудника и дату YYYY-MM-DD." }, 400);
+        }
+        const emp = await env.DB.prepare("SELECT * FROM employees WHERE id = ?").bind(empId).first();
+        if (!emp) return jsonResp({ error: "Сотрудник не найден." }, 404);
+
+        const worked = Boolean(body.worked);
+        const rate = worked
+          ? round2(body.daily_rate !== null && body.daily_rate !== undefined && body.daily_rate !== "" ? body.daily_rate : emp.daily_rate)
+          : 0;
+        const desc = String(body.description || "").trim();
+
+        await env.DB.prepare(
+          `INSERT INTO daily_entries (employee_id, work_date, worked, daily_rate, description, updated_at)
+           VALUES (?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(employee_id, work_date) DO UPDATE SET
+             worked = excluded.worked,
+             daily_rate = excluded.daily_rate,
+             description = excluded.description,
+             updated_at = excluded.updated_at`
+        )
+          .bind(empId, workDate, worked ? 1 : 0, rate, desc)
+          .run();
+
+        return jsonResp({ ok: true, employee_id: empId, work_date: workDate, worked, daily_rate: rate, description: desc });
+      }
+
+      if (path === "/api/day" && method === "DELETE") {
+        const empId = Number(url.searchParams.get("employee_id"));
+        const workDate = url.searchParams.get("date") || "";
+        await env.DB.prepare("DELETE FROM daily_entries WHERE employee_id = ? AND work_date = ?")
+          .bind(empId, workDate)
+          .run();
+        return jsonResp({ deleted: true });
+      }
+
+      // Advances
+      if (path === "/api/advances" && method === "GET") {
+        const month = url.searchParams.get("month") || "";
+        const empId = url.searchParams.get("employee_id") || "";
+        const clauses = [];
+        const binds = [];
+        if (month) {
+          clauses.push("substr(a.advance_date, 1, 7) = ?");
+          binds.push(month);
+        }
+        if (empId && /^\d+$/.test(empId)) {
+          clauses.push("a.employee_id = ?");
+          binds.push(Number(empId));
+        }
+        const whereSql = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+        const { results } = await env.DB.prepare(
+          `SELECT a.id, a.employee_id, e.name AS employee_name, a.advance_date, a.amount, a.comment
+           FROM advances a
+           JOIN employees e ON e.id = a.employee_id
+           ${whereSql}
+           ORDER BY a.advance_date DESC, a.id DESC`
+        )
+          .bind(...binds)
+          .all();
+        return jsonResp({ items: results || [] });
+      }
+
+      if (path === "/api/advances" && method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const empId = Number(body.employee_id);
+        const amount = round2(body.amount);
+        const advDate = String(body.advance_date || new Date().toISOString().slice(0, 10));
+        const comment = String(body.comment || "").trim();
+        if (!empId || amount <= 0) return jsonResp({ error: "Укажите сотрудника и сумму аванса больше 0." }, 400);
+
+        const res = await env.DB.prepare(
+          "INSERT INTO advances (employee_id, advance_date, amount, comment) VALUES (?, ?, ?, ?)"
+        )
+          .bind(empId, advDate, amount, comment)
+          .run();
+        return jsonResp({ id: res.meta.last_row_id, employee_id: empId, advance_date: advDate, amount, comment }, 201);
+      }
+
+      const advMatch = path.match(/^\/api\/advances\/(\d+)$/);
+      if (advMatch && method === "PUT") {
+        const advId = Number(advMatch[1]);
+        const body = await request.json().catch(() => ({}));
+        const amount = round2(body.amount);
+        if (amount <= 0) return jsonResp({ error: "Сумма аванса должна быть больше 0." }, 400);
+        await env.DB.prepare(
+          "UPDATE advances SET employee_id = ?, advance_date = ?, amount = ?, comment = ? WHERE id = ?"
+        )
+          .bind(Number(body.employee_id), String(body.advance_date), amount, String(body.comment || "").trim(), advId)
+          .run();
+        return jsonResp({ ok: true });
+      }
+
+      if (advMatch && method === "DELETE") {
+        const advId = Number(advMatch[1]);
+        await env.DB.prepare("DELETE FROM advances WHERE id = ?").bind(advId).run();
+        return jsonResp({ deleted: true });
+      }
+
+      // Payroll summary
+      if (path === "/api/payroll" && method === "GET") {
+        const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
+        const [empsRes, entriesRes, advsRes, allEarnedRes, allAdvRes, payoutsRes] = await Promise.all([
+          env.DB.prepare("SELECT id, name, position, daily_rate, is_active FROM employees ORDER BY name COLLATE NOCASE ASC").all(),
+          env.DB.prepare(
+            "SELECT id, employee_id, work_date, worked, daily_rate, description FROM daily_entries WHERE substr(work_date, 1, 7) = ? ORDER BY work_date DESC"
+          )
+            .bind(month)
+            .all(),
+          env.DB.prepare(
+            "SELECT id, employee_id, advance_date, amount, comment FROM advances WHERE substr(advance_date, 1, 7) = ? ORDER BY advance_date DESC, id DESC"
+          )
+            .bind(month)
+            .all(),
+          env.DB.prepare("SELECT employee_id, COALESCE(SUM(daily_rate), 0) AS total FROM daily_entries WHERE worked = 1 GROUP BY employee_id").all(),
+          env.DB.prepare("SELECT employee_id, COALESCE(SUM(amount), 0) AS total FROM advances GROUP BY employee_id").all(),
+          env.DB.prepare("SELECT * FROM payouts WHERE month = ?").bind(month).all(),
+        ]);
+
+        const entriesByEmp = {};
+        for (const r of entriesRes.results || []) {
+          const item = { ...r, worked: Boolean(r.worked), earned: r.worked ? round2(r.daily_rate) : 0 };
+          (entriesByEmp[r.employee_id] ||= []).push(item);
+        }
+        const advByEmp = {};
+        for (const r of advsRes.results || []) {
+          (advByEmp[r.employee_id] ||= []).push(r);
+        }
+        const allEarned = Object.fromEntries((allEarnedRes.results || []).map((r) => [r.employee_id, Number(r.total)]));
+        const allAdv = Object.fromEntries((allAdvRes.results || []).map((r) => [r.employee_id, Number(r.total)]));
+        const payoutsByEmp = Object.fromEntries((payoutsRes.results || []).map((r) => [r.employee_id, r]));
+
+        let sumEarned = 0;
+        let sumAdv = 0;
+        let sumBal = 0;
+        let sumDays = 0;
+        let paidCount = 0;
+
+        const items = (empsRes.results || []).map((emp) => {
+          const entries = entriesByEmp[emp.id] || [];
+          const advances = advByEmp[emp.id] || [];
+          const worked_days = entries.filter((e) => e.worked).length;
+          const off_days = entries.filter((e) => !e.worked).length;
+          const earned_total = round2(entries.reduce((s, e) => s + e.earned, 0));
+          const advances_total = round2(advances.reduce((s, a) => s + Number(a.amount || 0), 0));
+          const balance = round2(earned_total - advances_total);
+          const all_time_balance = round2((allEarned[emp.id] || 0) - (allAdv[emp.id] || 0));
+          const payout = payoutsByEmp[emp.id] || null;
+          const is_paid = Boolean(payout);
+
+          sumEarned += earned_total;
+          sumAdv += advances_total;
+          sumBal += balance;
+          sumDays += worked_days;
+          if (is_paid) paidCount++;
+
+          return {
+            employee_id: emp.id,
+            name: emp.name,
+            position: emp.position,
+            daily_rate: round2(emp.daily_rate),
+            worked_days,
+            off_days,
+            earned_total,
+            advances_total,
+            balance,
+            all_time_balance,
+            entries,
+            advances,
+            is_paid,
+            payout,
+          };
+        });
+
+        return jsonResp({
+          month,
+          totals: {
+            employees_count: items.length,
+            paid_count: paidCount,
+            worked_days: sumDays,
+            earned_total: round2(sumEarned),
+            advances_total: round2(sumAdv),
+            balance_total: round2(sumBal),
+          },
+          items,
+        });
+      }
+
+      if (path === "/api/payouts" && method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const empId = Number(body.employee_id);
+        const month = String(body.month || "").trim();
+        const paid = Boolean(body.paid);
+        if (!empId || !/^\d{4}-\d{2}$/.test(month)) {
+          return jsonResp({ error: "Укажите employee_id и month (YYYY-MM)." }, 400);
+        }
+        if (!paid) {
+          await env.DB.prepare("DELETE FROM payouts WHERE employee_id = ? AND month = ?")
+            .bind(empId, month)
+            .run();
+          return jsonResp({ is_paid: false });
+        }
+        const paidAt = new Date().toISOString().slice(0, 16).replace("T", " ");
+        await env.DB.prepare(
+          `INSERT INTO payouts (employee_id, month, paid_at) VALUES (?, ?, ?)
+           ON CONFLICT(employee_id, month) DO UPDATE SET paid_at = excluded.paid_at`
+        )
+          .bind(empId, month, paidAt)
+          .run();
+        return jsonResp({ is_paid: true, paid_at: paidAt });
+      }
+
+      return jsonResp({ error: "Маршрут не найден." }, 404);
+    } catch (err) {
+      return jsonResp({ error: String(err && err.message ? err.message : err) }, 500);
+    }
+  },
+};
