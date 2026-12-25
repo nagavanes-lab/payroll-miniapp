@@ -23,6 +23,8 @@
     detailItem: null,
     advanceFilterEmployee: "",
     dayModalWorked: true,
+    dayModalDefaultRate: 0,
+    dayModalShiftHours: 8,
     empCal: {
       employeeId: null,
       month: currentMonthStr(),
@@ -327,10 +329,11 @@
         let statusBadge = `<span class="badge pill-muted">Не отмечен</span>`;
         if (item.status === "worked") {
           cardCls += " card-worked";
-          const otTag = item.overtime_hours > 0
-            ? ` • ⏱ +${item.overtime_hours}ч`
-            : "";
-          statusBadge = `<span class="badge pill-success">+${formatMoney(item.earned)}${otTag}</span>`;
+          const shiftH = Number(item.shift_hours || 8);
+          const workedH = Number(item.worked_hours || shiftH);
+          const partialTag = workedH > 0 && workedH < shiftH ? ` • 🕒 ${workedH}/${shiftH}ч` : "";
+          const otTag = item.overtime_hours > 0 ? ` • ⏱ +${item.overtime_hours}ч` : "";
+          statusBadge = `<span class="badge pill-success">+${formatMoney(item.earned)}${partialTag}${otTag}</span>`;
         } else if (item.status === "off") {
           cardCls += " card-off";
           statusBadge = `<span class="badge pill-danger">Не работал • 0 ${state.currency}</span>`;
@@ -728,6 +731,18 @@
   function showModal(id) { document.getElementById(id).classList.remove("hidden"); }
   function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
 
+  function recalcRateFromHours() {
+    const hrs = parseAmount(document.getElementById("dayWorkedHours").value);
+    const shiftH = state.dayModalShiftHours || 8;
+    const defRate = state.dayModalDefaultRate || 0;
+    if (!Number.isNaN(hrs) && hrs >= 0 && shiftH > 0 && defRate > 0) {
+      const ratio = Math.min(hrs, shiftH) / shiftH;
+      const calcRate = Math.round(defRate * ratio * 100) / 100;
+      document.getElementById("dayEntryRate").value = String(calcRate);
+    }
+    updateDayCalcPreview();
+  }
+
   function updateDayCalcPreview() {
     const el = document.getElementById("dayCalcPreview");
     if (!el) return;
@@ -736,6 +751,7 @@
       return;
     }
     const base = parseAmount(document.getElementById("dayEntryRate").value);
+    const workedH = parseAmount(document.getElementById("dayWorkedHours").value);
     const hrs = parseAmount(document.getElementById("dayOvertimeHours").value);
     const otRate = parseAmount(document.getElementById("dayOvertimeRate").value);
     const safeBase = Number.isNaN(base) ? 0 : Math.max(0, base);
@@ -744,17 +760,27 @@
     const otPay = Math.round(safeHrs * safeOtRate * 100) / 100;
     const total = Math.round((safeBase + otPay) * 100) / 100;
 
-    if (safeHrs > 0) {
-      el.textContent = `Итого за день: ${formatMoney(total)} (переработка +${formatMoney(otPay)})`;
-    } else {
-      el.textContent = `Итого за день: ${formatMoney(total)}`;
+    const parts = [];
+    const defRate = state.dayModalDefaultRate || 0;
+    const shiftH = state.dayModalShiftHours || 8;
+    if (!Number.isNaN(workedH) && workedH > 0 && workedH < shiftH && defRate > safeBase) {
+      const deducted = Math.round((defRate - safeBase) * 100) / 100;
+      parts.push(`неполный день ${workedH}/${shiftH}ч, вычет −${formatMoney(deducted)}`);
     }
+    if (safeHrs > 0) {
+      parts.push(`переработка +${formatMoney(otPay)}`);
+    }
+
+    el.textContent = parts.length
+      ? `Итого за день: ${formatMoney(total)} (${parts.join(" • ")})`
+      : `Итого за день: ${formatMoney(total)}`;
   }
 
   function setDayModalStatus(worked) {
     state.dayModalWorked = worked;
     document.getElementById("statusWorkedBtn").classList.toggle("active-worked", worked);
     document.getElementById("statusOffBtn").classList.toggle("active-off", !worked);
+    document.getElementById("dayHoursBox").classList.toggle("hidden", !worked);
     document.getElementById("dayRateField").classList.toggle("hidden", !worked);
     document.getElementById("dayOvertimeBox").classList.toggle("hidden", !worked);
     document.getElementById("dayDescLabel").textContent = worked ? "Какую работу выполнял" : "Причина (необязательно)";
@@ -896,8 +922,10 @@
               name: emp.name,
               default_rate: emp.daily_rate,
               default_overtime_rate: emp.overtime_rate || 0,
+              shift_hours: emp.shift_hours || 8,
               status: !entry ? "unmarked" : (entry.worked ? "worked" : "off"),
               daily_rate: entry && entry.worked ? entry.daily_rate : emp.daily_rate,
+              worked_hours: entry && entry.worked ? (entry.worked_hours || emp.shift_hours || 8) : (emp.shift_hours || 8),
               overtime_hours: entry && entry.worked ? (entry.overtime_hours || 0) : 0,
               overtime_rate: entry && entry.worked && entry.overtime_rate ? entry.overtime_rate : (emp.overtime_rate || 0),
               description: entry ? entry.description : "",
@@ -981,10 +1009,18 @@
 
   function openDayEntryModal(item, forceWorked = null, customDate = null) {
     const targetDate = customDate || state.selectedDate;
+    const shiftH = Number(item.shift_hours || 8) || 8;
+    state.dayModalDefaultRate = Number(item.default_rate || 0);
+    state.dayModalShiftHours = shiftH;
+
     document.getElementById("dayEntryTitle").textContent = item.name;
     document.getElementById("dayEntrySubtitle").textContent = formatDayLabel(targetDate);
     document.getElementById("dayEntryEmpId").value = String(item.employee_id);
     document.getElementById("dayEntryDate").value = targetDate;
+    document.getElementById("dayWorkedHoursLabel").textContent = `Отработано часов (из ${shiftH} ч)`;
+    document.getElementById("dayWorkedHours").value = String(
+      item.status === "worked" && item.worked_hours ? item.worked_hours : shiftH
+    );
     document.getElementById("dayEntryRate").value = String(item.status === "worked" ? item.daily_rate : item.default_rate);
     document.getElementById("dayOvertimeHours").value = String(item.status === "worked" ? (item.overtime_hours || 0) : 0);
     const otRateVal = item.status === "worked" && item.overtime_rate
@@ -1003,6 +1039,7 @@
     document.getElementById("empNameInput").value = emp ? emp.name : "";
     document.getElementById("empPositionInput").value = emp ? emp.position : "";
     document.getElementById("empRateInput").value = emp ? emp.daily_rate : "";
+    document.getElementById("empShiftHoursInput").value = emp ? (emp.shift_hours || 8) : "8";
     document.getElementById("empOvertimeRateInput").value = emp ? (emp.overtime_rate || 0) : "";
     document.getElementById("empNoteInput").value = emp ? emp.note : "";
     document.getElementById("empDeleteBtn").classList.toggle("hidden", !emp);
@@ -1290,6 +1327,15 @@
 
     document.getElementById("statusWorkedBtn").addEventListener("click", () => setDayModalStatus(true));
     document.getElementById("statusOffBtn").addEventListener("click", () => setDayModalStatus(false));
+    document.getElementById("dayWorkedHours").addEventListener("input", recalcRateFromHours);
+    document.getElementById("halfDayBtn").addEventListener("click", () => {
+      document.getElementById("dayWorkedHours").value = String((state.dayModalShiftHours || 8) / 2);
+      recalcRateFromHours();
+    });
+    document.getElementById("fullDayBtn").addEventListener("click", () => {
+      document.getElementById("dayWorkedHours").value = String(state.dayModalShiftHours || 8);
+      recalcRateFromHours();
+    });
     ["dayEntryRate", "dayOvertimeHours", "dayOvertimeRate"].forEach((id) => {
       document.getElementById(id).addEventListener("input", updateDayCalcPreview);
     });
@@ -1300,6 +1346,8 @@
       const btn = e.target.querySelector('button[type="submit"]');
       if (btn.disabled) return;
       const rateVal = state.dayModalWorked ? parseAmount(document.getElementById("dayEntryRate").value) : 0;
+      const workedHRaw = document.getElementById("dayWorkedHours").value.trim();
+      const workedHVal = state.dayModalWorked && workedHRaw !== "" ? parseAmount(workedHRaw) : (state.dayModalShiftHours || 8);
       const otHoursRaw = document.getElementById("dayOvertimeHours").value.trim();
       const otRateRaw = document.getElementById("dayOvertimeRate").value.trim();
       const otHours = state.dayModalWorked && otHoursRaw !== "" ? parseAmount(otHoursRaw) : 0;
@@ -1307,6 +1355,10 @@
 
       if (state.dayModalWorked && (Number.isNaN(rateVal) || rateVal < 0)) {
         showToast("Введите корректную сумму ставки (например, 5000)");
+        return;
+      }
+      if (state.dayModalWorked && (Number.isNaN(workedHVal) || workedHVal < 0)) {
+        showToast("Проверьте количество отработанных часов");
         return;
       }
       if (state.dayModalWorked && (Number.isNaN(otHours) || otHours < 0 || Number.isNaN(otRate) || otRate < 0)) {
@@ -1324,6 +1376,7 @@
             work_date: document.getElementById("dayEntryDate").value,
             worked: state.dayModalWorked,
             daily_rate: rateVal,
+            worked_hours: workedHVal,
             overtime_hours: otHours,
             overtime_rate: otRate,
             description: document.getElementById("dayEntryDesc").value.trim(),
@@ -1369,6 +1422,8 @@
       if (btn.disabled) return;
       const empName = document.getElementById("empNameInput").value.trim();
       const empRate = parseAmount(document.getElementById("empRateInput").value);
+      const empShiftRaw = document.getElementById("empShiftHoursInput").value.trim();
+      const empShiftHours = empShiftRaw !== "" ? parseAmount(empShiftRaw) : 8;
       const empOtRaw = document.getElementById("empOvertimeRateInput").value.trim();
       const empOtRate = empOtRaw !== "" ? parseAmount(empOtRaw) : 0;
       if (!empName) {
@@ -1379,6 +1434,10 @@
         showToast("Введите корректную ставку (например, 5000)");
         return;
       }
+      if (Number.isNaN(empShiftHours) || empShiftHours <= 0) {
+        showToast("Укажите количество часов в полном рабочем дне (например, 8)");
+        return;
+      }
       const origText = btn.textContent;
       btn.disabled = true;
       btn.textContent = "Сохраняем...";
@@ -1387,6 +1446,7 @@
         name: empName,
         position: document.getElementById("empPositionInput").value.trim(),
         daily_rate: empRate,
+        shift_hours: empShiftHours,
         overtime_rate: empOtRate,
         note: document.getElementById("empNoteInput").value.trim(),
       };
