@@ -229,6 +229,16 @@
         <div id="allowedUsersList" class="card-list"></div>
 
         <div class="backup-box">
+          <div class="section-title" style="margin-bottom: 6px;">Перенос старых данных</div>
+          <p class="card-sub" style="margin-bottom: 10px;">
+            Если вы уже вносили сотрудников и смены в предыдущей версии (GitHub Pages), нажмите кнопку ниже — данные перенесутся из облака Telegram в общую базу.
+          </p>
+          <button id="migrateCloudBtn" class="btn btn-primary btn-block" type="button">
+            📥 Перенести данные из старой версии
+          </button>
+        </div>
+
+        <div class="backup-box">
           <div class="section-title" style="margin-bottom: 6px;">Настройка бота Telegram</div>
           <p class="card-sub" style="margin-bottom: 10px;">
             Нажмите один раз после запуска, чтобы бот автоматически отвечал на /start и показывал кнопку меню.
@@ -433,6 +443,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=6"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>
