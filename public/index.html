@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Учёт зарплаты — Подённый табель и авансы</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=11" />
+  <link rel="stylesheet" href="/styles.css?v=13" />
 </head>
 <body>
   <!-- Экран загрузки -->
@@ -429,10 +429,12 @@
         <button class="icon-btn" type="button" data-close-modal="detailModal">✕</button>
       </div>
       <div id="detailBody" class="detail-body"></div>
-      <div class="modal-actions">
-        <button id="detailCalBtn" class="btn btn-ghost" type="button">📅 Календарь</button>
-        <button id="detailAddAdvBtn" class="btn btn-ghost" type="button">+ Аванс</button>
-        <button id="detailCopyBtn" class="btn btn-primary btn-block" type="button">📋 Отчёт</button>
+      <div class="modal-actions-stack">
+        <div class="quick-actions" style="margin-top: 0;">
+          <button id="detailCalBtn" class="btn btn-ghost" type="button">📅 Календарь</button>
+          <button id="detailAddAdvBtn" class="btn btn-ghost" type="button">+ Аванс</button>
+        </div>
+        <button id="detailCopyBtn" class="btn btn-primary btn-block" type="button">📋 Скопировать отчёт</button>
       </div>
     </div>
   </div>
@@ -502,7 +504,7 @@
           <span class="mini-stat-label">Авансы</span>
           <strong id="empCalAdvances" class="text-danger">0 ₽</strong>
         </div>
-        <div class="mini-stat mini-stat-accent" style="grid-column: 1 / -1;">
+        <div id="empCalBalanceCard" class="mini-stat mini-stat-accent" style="grid-column: 1 / -1;">
           <span class="mini-stat-label">Баланс за месяц</span>
           <strong id="empCalBalance">0 ₽</strong>
         </div>
@@ -534,6 +536,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=12"></script>
+  <script src="/app.js?v=13"></script>
 </body>
 </html>
