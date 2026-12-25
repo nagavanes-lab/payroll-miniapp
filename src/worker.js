@@ -1048,6 +1048,55 @@ export default {
         return jsonResp({ deleted: true });
       }
 
+      // Календарь конкретного сотрудника за месяц YYYY-MM
+      if (path === "/api/employee-month" && method === "GET") {
+        const empId = Number(url.searchParams.get("employee_id"));
+        const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
+        if (!empId || !/^\d{4}-\d{2}$/.test(month)) {
+          return jsonResp({ error: "Укажите employee_id и month (YYYY-MM)." }, 400);
+        }
+        const emp = await env.DB.prepare(
+          "SELECT id, name, position, daily_rate FROM employees WHERE id = ?"
+        )
+          .bind(empId)
+          .first();
+        if (!emp) return jsonResp({ error: "Сотрудник не найден." }, 404);
+
+        const { results } = await env.DB.prepare(
+          `SELECT id, employee_id, work_date, worked, daily_rate, description
+           FROM daily_entries
+           WHERE employee_id = ? AND substr(work_date, 1, 7) = ?
+           ORDER BY work_date ASC`
+        )
+          .bind(empId, month)
+          .all();
+
+        const entries = (results || []).map((r) => ({
+          id: r.id,
+          employee_id: r.employee_id,
+          work_date: r.work_date,
+          worked: Boolean(r.worked),
+          daily_rate: r.worked ? round2(r.daily_rate) : 0,
+          description: r.description || "",
+        }));
+
+        const worked_days = entries.filter((e) => e.worked).length;
+        const off_days = entries.filter((e) => !e.worked).length;
+        const earned_total = round2(entries.reduce((s, e) => s + (e.worked ? e.daily_rate : 0), 0));
+
+        return jsonResp({
+          employee: {
+            id: emp.id,
+            name: emp.name,
+            position: emp.position,
+            daily_rate: round2(emp.daily_rate),
+          },
+          month,
+          summary: { worked_days, off_days, earned_total },
+          entries,
+        });
+      }
+
       // Advances
       if (path === "/api/advances" && method === "GET") {
         const month = url.searchParams.get("month") || "";
