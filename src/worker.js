@@ -298,14 +298,31 @@ async function resolveAllowedUser(db, env, tgUser) {
   return row || null;
 }
 
-async function verifySession(db, token, telegramId) {
-  if (!token) return null;
+async function verifySession(db, telegramId) {
   const now = Date.now();
   const sess = await db
-    .prepare("SELECT * FROM sessions WHERE token = ? AND telegram_id = ? AND expires_at > ?")
-    .bind(token, telegramId, now)
+    .prepare("SELECT * FROM sessions WHERE telegram_id = ? AND expires_at > ? LIMIT 1")
+    .bind(telegramId, now)
     .first();
   return sess || null;
+}
+
+async function grantUserMenuButton(botToken, chatId, httpsOrigin) {
+  return telegramApi(botToken, "setChatMenuButton", {
+    chat_id: chatId,
+    menu_button: {
+      type: "web_app",
+      text: "Табель и ЗП",
+      web_app: { url: httpsOrigin },
+    },
+  });
+}
+
+async function revokeUserMenuButton(botToken, chatId) {
+  return telegramApi(botToken, "setChatMenuButton", {
+    chat_id: chatId,
+    menu_button: { type: "default" },
+  });
 }
 
 async function authenticateApi(request, env, requireAdmin = false) {
@@ -332,14 +349,13 @@ async function authenticateApi(request, env, requireAdmin = false) {
     };
   }
 
-  const sessionToken = request.headers.get("X-Session-Token") || "";
-  const session = await verifySession(env.DB, sessionToken, tgUser.id);
+  const session = await verifySession(env.DB, tgUser.id);
   if (!session) {
     return {
       error: jsonResp(
         {
-          error: "Требуется подтверждение входа кодом из Telegram.",
-          code: "OTP_REQUIRED",
+          error: "Сначала пройдите авторизацию в чате с ботом командой /start.",
+          code: "CHAT_AUTH_REQUIRED",
           user: tgUser,
           role: allowed.role,
         },
@@ -355,10 +371,11 @@ async function authenticateApi(request, env, requireAdmin = false) {
   return { tgUser, allowed, session };
 }
 
-// ---------- Telegram Webhook Handler ----------
+// ---------- Telegram Webhook Handler (авторизация прямо в чате с ботом) ----------
 
 async function handleTelegramWebhook(request, env, origin) {
   if (!env.BOT_TOKEN) return jsonResp({ ok: false, error: "No BOT_TOKEN" }, 500);
+  const httpsOrigin = origin.replace(/^http:\/\//i, "https://");
   const update = await request.json().catch(() => ({}));
   const msg = update.message;
   if (!msg || !msg.from || !msg.chat) return jsonResp({ ok: true });
@@ -370,7 +387,7 @@ async function handleTelegramWebhook(request, env, origin) {
   const firstName = from.first_name || "";
   const text = (msg.text || "").trim();
 
-  // Сохраняем профиль, чтобы бот знал chat_id пользователя для отправки кодов
+  // Сохраняем профиль
   await env.DB.prepare(
     `INSERT INTO telegram_profiles (telegram_id, username, first_name, chat_id, updated_at)
      VALUES (?, ?, ?, ?, datetime('now'))
@@ -392,46 +409,146 @@ async function handleTelegramWebhook(request, env, origin) {
     return jsonResp({ ok: true });
   }
 
-  if (text.startsWith("/start")) {
-    const allowed = await resolveAllowedUser(env.DB, env, {
-      id: tid,
-      username: uname,
-      first_name: firstName,
-    });
+  const allowed = await resolveAllowedUser(env.DB, env, {
+    id: tid,
+    username: uname,
+    first_name: firstName,
+  });
 
-    if (!allowed) {
-      await telegramApi(env.BOT_TOKEN, "sendMessage", {
-        chat_id: chatId,
-        parse_mode: "HTML",
-        text:
-          `👋 Здравствуйте, ${firstName || "пользователь"}!\n\n` +
-          `⛔ У вас пока нет доступа к приложению учёта зарплаты.\n` +
-          `Передайте администратору ваш ID или @username:\n` +
-          `ID: <code>${tid}</code>` +
-          (uname ? `\nUsername: <code>@${uname}</code>` : ""),
-      });
-      return jsonResp({ ok: true });
-    }
-
+  // Нет в списке доступа — скрываем кнопку меню и не пускаем
+  if (!allowed) {
+    await revokeUserMenuButton(env.BOT_TOKEN, chatId);
     await telegramApi(env.BOT_TOKEN, "sendMessage", {
       chat_id: chatId,
       parse_mode: "HTML",
       text:
-        `👋 <b>Учёт зарплаты и табель работ</b>\n\n` +
-        `Нажмите кнопку ниже, чтобы открыть приложение. При первом входе потребуется подтверждение по 6-значному коду, который придёт прямо в этот чат.`,
+        `⛔ <b>Доступ закрыт</b>\n\n` +
+        `У вас пока нет доступа к приложению учёта зарплаты.\n` +
+        `Передайте администратору ваш ID или @username:\n` +
+        `ID: <code>${tid}</code>` +
+        (uname ? `\nUsername: <code>@${uname}</code>` : ""),
+    });
+    return jsonResp({ ok: true });
+  }
+
+  // Выход из сессии по команде /logout
+  if (text.startsWith("/logout")) {
+    await env.DB.prepare("DELETE FROM sessions WHERE telegram_id = ?").bind(tid).run();
+    await revokeUserMenuButton(env.BOT_TOKEN, chatId);
+    await telegramApi(env.BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      parse_mode: "HTML",
+      text: "🔒 Вы вышли из системы. Чтобы войти снова, отправьте /start.",
+    });
+    return jsonResp({ ok: true });
+  }
+
+  const existingSession = await verifySession(env.DB, tid);
+
+  // Если уже авторизован — при /start сразу показываем кнопку Mini App
+  if (existingSession) {
+    await grantUserMenuButton(env.BOT_TOKEN, chatId, httpsOrigin);
+    if (text.startsWith("/start")) {
+      await telegramApi(env.BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        parse_mode: "HTML",
+        text: `✅ <b>Вы авторизованы!</b>\n\nНажмите кнопку ниже (или кнопку «Табель и ЗП» внизу чата), чтобы открыть приложение.`,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "📊 Открыть учёт зарплаты", web_app: { url: httpsOrigin } }],
+          ],
+        },
+      });
+    }
+    return jsonResp({ ok: true });
+  }
+
+  // Пользователь в списке доступа, но ещё НЕ авторизован кодом:
+  // 1. Если отправил 6 цифр — проверяем код!
+  const digits = text.replace(/\s+/g, "");
+  if (/^\d{6}$/.test(digits)) {
+    const otp = await env.DB.prepare("SELECT * FROM otp_codes WHERE telegram_id = ?")
+      .bind(tid)
+      .first();
+
+    if (!otp || otp.expires_at < Date.now()) {
+      await telegramApi(env.BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        parse_mode: "HTML",
+        text: "⌛ Код истёк. Отправьте /start, чтобы получить новый 6-значный код.",
+      });
+      return jsonResp({ ok: true });
+    }
+    if (otp.attempts >= 5) {
+      await telegramApi(env.BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        parse_mode: "HTML",
+        text: "⛔ Слишком много неверных попыток. Отправьте /start, чтобы получить новый код.",
+      });
+      return jsonResp({ ok: true });
+    }
+    if (otp.code !== digits) {
+      await env.DB.prepare("UPDATE otp_codes SET attempts = attempts + 1 WHERE telegram_id = ?")
+        .bind(tid)
+        .run();
+      await telegramApi(env.BOT_TOKEN, "sendMessage", {
+        chat_id: chatId,
+        parse_mode: "HTML",
+        text: "❌ Неверный код. Проверьте цифры и отправьте код ещё раз (или /start для нового кода).",
+      });
+      return jsonResp({ ok: true });
+    }
+
+    // Код верный! Создаём сессию на 30 дней и выдаём персональную кнопку Mini App
+    await env.DB.prepare("DELETE FROM otp_codes WHERE telegram_id = ?").bind(tid).run();
+    const token = generateSessionToken();
+    const now = Date.now();
+    await env.DB.prepare(
+      "INSERT INTO sessions (token, telegram_id, username, created_at, expires_at) VALUES (?, ?, ?, ?, ?)"
+    )
+      .bind(token, tid, uname, now, now + SESSION_TTL_MS)
+      .run();
+
+    await grantUserMenuButton(env.BOT_TOKEN, chatId, httpsOrigin);
+    await telegramApi(env.BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      parse_mode: "HTML",
+      text:
+        `✅ <b>Авторизация успешно пройдена!</b>\n\n` +
+        `Теперь вам открыт доступ к приложению. Нажмите кнопку ниже или кнопку «Табель и ЗП» слева от поля ввода.`,
       reply_markup: {
         inline_keyboard: [
-          [
-            {
-              text: "📊 Открыть учёт зарплаты",
-              web_app: { url: origin },
-            },
-          ],
+          [{ text: "📊 Открыть учёт зарплаты", web_app: { url: httpsOrigin } }],
         ],
       },
     });
     return jsonResp({ ok: true });
   }
+
+  // 2. Иначе (при /start или любом другом сообщении) — высылаем 6-значный код прямо в чат и скрываем кнопку меню!
+  await revokeUserMenuButton(env.BOT_TOKEN, chatId);
+  const code = generateOtpCode();
+  const expiresAt = Date.now() + OTP_TTL_MS;
+  await env.DB.prepare(
+    `INSERT INTO otp_codes (telegram_id, code, expires_at, attempts)
+     VALUES (?, ?, ?, 0)
+     ON CONFLICT(telegram_id) DO UPDATE SET
+       code = excluded.code,
+       expires_at = excluded.expires_at,
+       attempts = 0`
+  )
+    .bind(tid, code, expiresAt)
+    .run();
+
+  await telegramApi(env.BOT_TOKEN, "sendMessage", {
+    chat_id: chatId,
+    parse_mode: "HTML",
+    text:
+      `🔐 <b>Авторизация в «Учёт зарплаты»</b>\n\n` +
+      `Чтобы открыть доступ к приложению, отправьте в этот чат следующий 6-значный код:\n\n` +
+      `<code>${code}</code>\n\n` +
+      `<i>Код действует 5 минут. Пока код не введён, приложение закрыто.</i>`,
+  });
 
   return jsonResp({ ok: true });
 }
@@ -483,11 +600,10 @@ export default {
           });
         }
 
-        const sessionToken = request.headers.get("X-Session-Token") || "";
-        const session = await verifySession(env.DB, sessionToken, tgUser.id);
+        const session = await verifySession(env.DB, tgUser.id);
         if (!session) {
           return jsonResp({
-            status: "otp_required",
+            status: "chat_auth_required",
             user: tgUser,
             role: allowed.role,
           });
@@ -688,6 +804,7 @@ export default {
         if (target.telegram_id) {
           await env.DB.prepare("DELETE FROM sessions WHERE telegram_id = ?").bind(target.telegram_id).run();
           await env.DB.prepare("DELETE FROM otp_codes WHERE telegram_id = ?").bind(target.telegram_id).run();
+          await revokeUserMenuButton(env.BOT_TOKEN, target.telegram_id).catch(() => {});
         }
         return jsonResp({ deleted: true });
       }
@@ -699,14 +816,25 @@ export default {
         const httpsOrigin = url.origin.replace(/^http:\/\//i, "https://");
         const webhookUrl = `${httpsOrigin}/api/telegram-webhook`;
         const whRes = await telegramApi(env.BOT_TOKEN, "setWebhook", { url: webhookUrl });
-        const menuRes = await telegramApi(env.BOT_TOKEN, "setChatMenuButton", {
-          menu_button: {
-            type: "web_app",
-            text: "Табель и ЗП",
-            web_app: { url: httpsOrigin },
-          },
+        // Глобально скрываем кнопку Mini App для неавторизованных пользователей
+        const globalMenuRes = await telegramApi(env.BOT_TOKEN, "setChatMenuButton", {
+          menu_button: { type: "default" },
         });
-        return jsonResp({ webhook: whRes, menu_button: menuRes, url: webhookUrl });
+        // Персонально включаем кнопку Mini App для текущего авторизованного админа
+        const adminMenuRes = await grantUserMenuButton(env.BOT_TOKEN, auth.tgUser.id, httpsOrigin);
+        await telegramApi(env.BOT_TOKEN, "setMyCommands", {
+          commands: [
+            { command: "start", description: "Авторизация и вход в приложение" },
+            { command: "myid", description: "Узнать свой Telegram ID" },
+            { command: "logout", description: "Выйти из системы" },
+          ],
+        });
+        return jsonResp({
+          webhook: whRes,
+          menu_button: adminMenuRes,
+          global_menu: globalMenuRes,
+          url: webhookUrl,
+        });
       }
 
       // Импорт старых данных из Telegram CloudStorage в D1
