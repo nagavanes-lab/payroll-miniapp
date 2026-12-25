@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Учёт зарплаты — Подённый табель и авансы</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=6" />
+  <link rel="stylesheet" href="/styles.css?v=9" />
 </head>
 <body>
   <!-- Экран загрузки -->
@@ -277,7 +277,7 @@
   </div>
 
   <!-- Модальное окно: Отметка дня -->
-  <div id="dayEntryModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="dayEntryModal" class="modal hidden" role="dialog" aria-modal="true" style="z-index: 60;">
     <div class="modal-backdrop" data-close-modal="dayEntryModal"></div>
     <div class="modal-sheet">
       <div class="modal-header">
@@ -397,8 +397,9 @@
       </div>
       <div id="detailBody" class="detail-body"></div>
       <div class="modal-actions">
+        <button id="detailCalBtn" class="btn btn-ghost" type="button">📅 Календарь</button>
         <button id="detailAddAdvBtn" class="btn btn-ghost" type="button">+ Аванс</button>
-        <button id="detailCopyBtn" class="btn btn-primary btn-block" type="button">📋 Скопировать отчёт</button>
+        <button id="detailCopyBtn" class="btn btn-primary btn-block" type="button">📋 Отчёт</button>
       </div>
     </div>
   </div>
@@ -441,8 +442,57 @@
     </div>
   </div>
 
+  <!-- Модальное окно: Персональный календарь сотрудника за месяц -->
+  <div id="empCalModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="empCalModal"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3 id="empCalTitle" class="modal-title">Календарь сотрудника</h3>
+          <p id="empCalSubtitle" class="modal-subtitle"></p>
+        </div>
+        <button class="icon-btn" type="button" data-close-modal="empCalModal">✕</button>
+      </div>
+
+      <div class="period-bar" style="margin-top: 0; margin-bottom: 10px;">
+        <button id="empCalPrevMonth" class="icon-btn" type="button" aria-label="Предыдущий месяц">‹</button>
+        <div id="empCalMonthLabel" class="period-label">—</div>
+        <button id="empCalNextMonth" class="icon-btn" type="button" aria-label="Следующий месяц">›</button>
+      </div>
+
+      <div class="day-stats" style="margin-bottom: 10px;">
+        <div class="mini-stat">
+          <span class="mini-stat-label">Работал</span>
+          <strong id="empCalWorked">0 дн.</strong>
+        </div>
+        <div class="mini-stat">
+          <span class="mini-stat-label">Не работал</span>
+          <strong id="empCalOff">0 дн.</strong>
+        </div>
+        <div class="mini-stat mini-stat-accent">
+          <span class="mini-stat-label">Начислено</span>
+          <strong id="empCalEarned">0 ₽</strong>
+        </div>
+      </div>
+
+      <div class="segmented" style="margin-bottom: 10px;">
+        <button id="calModeQuickBtn" class="seg-btn active-worked" type="button">⚡ 1 тап (отметка)</button>
+        <button id="calModeEditBtn" class="seg-btn" type="button">✏️ Сумма и описание</button>
+      </div>
+
+      <p id="empCalHint" class="card-sub" style="margin: 0 0 8px; text-align: center;">
+        Нажимайте на числа: 1-й раз — работал, 2-й — не работал, 3-й — снять
+      </p>
+
+      <div class="cal-weekdays">
+        <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span>
+      </div>
+      <div id="empCalGrid" class="cal-grid"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=8"></script>
+  <script src="/app.js?v=9"></script>
 </body>
 </html>
