@@ -287,7 +287,7 @@
         </div>
         <button class="icon-btn" type="button" data-close-modal="dayEntryModal">✕</button>
       </div>
-      <form id="dayEntryForm" class="form">
+      <form id="dayEntryForm" class="form" novalidate>
         <input id="dayEntryEmpId" type="hidden" />
         <input id="dayEntryDate" type="hidden" />
 
@@ -298,7 +298,7 @@
 
         <label id="dayRateField" class="field">
           <span class="field-label">Ставка за этот день *</span>
-          <input id="dayEntryRate" class="input" type="number" min="0" step="any" placeholder="5000" />
+          <input id="dayEntryRate" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder="5000" />
         </label>
 
         <label class="field">
@@ -322,7 +322,7 @@
         <h3 id="employeeModalTitle" class="modal-title">Новый сотрудник</h3>
         <button class="icon-btn" type="button" data-close-modal="employeeModal">✕</button>
       </div>
-      <form id="employeeForm" class="form">
+      <form id="employeeForm" class="form" novalidate>
         <input id="empIdInput" type="hidden" />
         <label class="field">
           <span class="field-label">Имя / ФИО *</span>
@@ -334,7 +334,7 @@
         </label>
         <label class="field">
           <span class="field-label">Дневная ставка (за 1 рабочий день) *</span>
-          <input id="empRateInput" class="input" type="number" min="0" step="any" required placeholder="5000" />
+          <input id="empRateInput" class="input" type="text" inputmode="decimal" autocomplete="off" required placeholder="5000" />
         </label>
         <label class="field">
           <span class="field-label">Заметка</span>
@@ -356,7 +356,7 @@
         <h3 id="advanceModalTitle" class="modal-title">Выдать аванс</h3>
         <button class="icon-btn" type="button" data-close-modal="advanceModal">✕</button>
       </div>
-      <form id="advanceForm" class="form">
+      <form id="advanceForm" class="form" novalidate>
         <input id="advIdInput" type="hidden" />
         <label class="field">
           <span class="field-label">Сотрудник *</span>
@@ -369,7 +369,7 @@
           </label>
           <label class="field">
             <span class="field-label">Сумма аванса *</span>
-            <input id="advAmountInput" class="input" type="number" min="1" step="any" required placeholder="25000" />
+            <input id="advAmountInput" class="input" type="text" inputmode="decimal" autocomplete="off" required placeholder="25000" />
           </label>
         </div>
         <label class="field">
@@ -414,7 +414,7 @@
         </div>
         <button class="icon-btn" type="button" data-close-modal="guestModal">✕</button>
       </div>
-      <form id="guestForm" class="form">
+      <form id="guestForm" class="form" novalidate>
         <input id="guestIdInput" type="hidden" />
         <input id="guestDateInput" type="hidden" />
         <label class="field">
@@ -423,7 +423,7 @@
         </label>
         <label class="field">
           <span class="field-label">Ставка за этот день *</span>
-          <input id="guestRateInput" class="input" type="number" min="0" step="any" required placeholder="4000" />
+          <input id="guestRateInput" class="input" type="text" inputmode="decimal" autocomplete="off" required placeholder="4000" />
         </label>
         <label class="field">
           <span class="field-label">Какую работу выполнял</span>
@@ -443,6 +443,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=7"></script>
+  <script src="/app.js?v=8"></script>
 </body>
 </html>
