@@ -5,15 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Учёт зарплаты — Подённый табель и авансы</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=17" />
+  <link rel="stylesheet" href="/styles.css?v=18" />
 </head>
 <body>
-  <!-- Экран загрузки -->
-  <div id="loadingScreen" class="gate-screen">
-    <div class="gate-card">
-      <div class="gate-icon">⏳</div>
-      <h2 class="gate-title">Проверка доступа...</h2>
-      <p class="gate-text">Подключаемся к защищённой базе</p>
+  <!-- Фирменный экран загрузки с логотипом -->
+  <div id="loadingScreen" class="splash-screen">
+    <div class="splash-content">
+      <div class="splash-logo-wrap">
+        <div class="splash-glow"></div>
+        <img src="/logo.jpg" alt="Logo" class="splash-logo" />
+      </div>
+      <h2 class="splash-title">Учёт зарплаты</h2>
+      <p class="splash-sub">Подключаемся к защищённой базе...</p>
+      <div class="splash-bar"><div class="splash-bar-fill"></div></div>
     </div>
   </div>
 
@@ -54,9 +58,12 @@
   <div id="viewerApp" class="app hidden" style="padding-bottom: 28px;">
     <header class="topbar">
       <div class="topbar-row">
-        <div>
-          <h1 id="viewerTitle" class="app-title">Мой табель</h1>
-          <p id="viewerSubtitle" class="app-subtitle">Режим просмотра</p>
+        <div class="brand-row">
+          <img src="/logo.jpg" alt="Logo" class="brand-mini-logo" />
+          <div>
+            <h1 id="viewerTitle" class="app-title">Мой табель</h1>
+            <p id="viewerSubtitle" class="app-subtitle">Режим просмотра</p>
+          </div>
         </div>
         <span class="badge pill-muted">👁 Просмотр</span>
       </div>
@@ -109,9 +116,12 @@
   <div id="app" class="app hidden">
     <header class="topbar">
       <div class="topbar-row">
-        <div>
-          <h1 class="app-title">Учёт зарплаты</h1>
-          <p id="modeBadge" class="app-subtitle"></p>
+        <div class="brand-row">
+          <img src="/logo.jpg" alt="Logo" class="brand-mini-logo" />
+          <div>
+            <h1 class="app-title">Учёт зарплаты</h1>
+            <p id="modeBadge" class="app-subtitle"></p>
+          </div>
         </div>
         <button id="primaryAddBtn" class="btn btn-primary btn-sm" type="button">+ Аванс</button>
       </div>
@@ -582,6 +592,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=17"></script>
+  <script src="/app.js?v=18"></script>
 </body>
 </html>
