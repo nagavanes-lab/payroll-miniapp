@@ -1522,8 +1522,9 @@
     };
   }
 
-  function buildEmployeePdfDefinition(item) {
-    const monthTitle = formatMonthLabel(state.month);
+  function buildEmployeePdfDefinition(item, monthOverride = null) {
+    const targetMonth = monthOverride || state.month;
+    const monthTitle = formatMonthLabel(targetMonth);
     const dayRows = [
       [
         { text: "Дата", style: "th" },
@@ -2037,6 +2038,35 @@
       haptic("light");
       state.empCal.month = shiftMonth(state.empCal.month, 1);
       await loadEmployeeCalendar();
+    });
+    document.getElementById("empCalPdfBtn").addEventListener("click", async (e) => {
+      const d = state.empCal.data;
+      if (!d || !d.employee) {
+        showToast("Нет данных для отчёта");
+        return;
+      }
+      const emp = d.employee;
+      const s = d.summary || {};
+      const itemLike = {
+        employee_id: emp.id,
+        name: emp.name,
+        position: emp.position,
+        daily_rate: emp.daily_rate,
+        shift_hours: emp.shift_hours || 8,
+        worked_days: s.worked_days || 0,
+        earned_total: s.earned_total || 0,
+        advances_total: s.advances_total || 0,
+        balance: s.balance || 0,
+        entries: (d.entries || []).slice().reverse(),
+        advances: d.advances || [],
+      };
+      const def = buildEmployeePdfDefinition(itemLike, d.month);
+      await generateAndDeliverPdf(
+        def,
+        `raschet_${emp.id}_${d.month}.pdf`,
+        `📄 Расчётный лист: ${emp.name} (${formatMonthLabel(d.month)})`,
+        e.currentTarget
+      );
     });
 
     // Viewer month navigation
