@@ -1373,6 +1373,235 @@
     }
   }
 
+  async function generateAndDeliverPdf(docDefinition, filename, caption, triggerBtn) {
+    if (!window.pdfMake) {
+      showToast("Библиотека PDF ещё загружается, попробуйте через пару секунд");
+      return;
+    }
+    const origText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "⏳ Создаём PDF...";
+    }
+    try {
+      const pdfDoc = window.pdfMake.createPdf(docDefinition);
+      const base64 = await new Promise((resolve, reject) => {
+        try {
+          pdfDoc.getBase64((b64) => resolve(b64));
+        } catch (err) {
+          reject(err);
+        }
+      });
+
+      // Отправляем PDF прямо в чат с ботом в Telegram (открывается нативно на iPhone/Android/ПК!)
+      if (tg && tg.initData) {
+        await api("/api/report/send-pdf", {
+          method: "POST",
+          body: JSON.stringify({ pdf_base64: base64, filename, caption }),
+        });
+        haptic("medium");
+        showToast("📄 PDF-отчёт отправлен вам в чат с ботом!");
+      } else {
+        pdfDoc.open();
+        showToast("PDF-отчёт сформирован");
+      }
+    } catch (err) {
+      showToast(err.message || "Не удалось сформировать PDF");
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origText;
+      }
+    }
+  }
+
+  function buildFullPdfDefinition() {
+    const data = state.payroll;
+    if (!data || !data.items.length) return null;
+    const t = data.totals;
+    const monthTitle = formatMonthLabel(state.month);
+    const now = new Date();
+    const generatedAt = `${String(now.getDate()).padStart(2, "0")}.${String(now.getMonth() + 1).padStart(2, "0")}.${now.getFullYear()} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+
+    const rows = [
+      [
+        { text: "Сотрудник", style: "th" },
+        { text: "Дней", style: "th", alignment: "center" },
+        { text: "Перераб.", style: "th", alignment: "center" },
+        { text: "Начислено", style: "th", alignment: "right" },
+        { text: "Авансы", style: "th", alignment: "right" },
+        { text: "Баланс", style: "th", alignment: "right" },
+      ],
+    ];
+
+    data.items.forEach((item) => {
+      rows.push([
+        { text: item.name + (item.position ? `\n${item.position}` : ""), style: "td" },
+        { text: String(item.worked_days) + (item.off_days ? ` (вых: ${item.off_days})` : ""), style: "td", alignment: "center" },
+        { text: item.overtime_hours_total > 0 ? `${item.overtime_hours_total} ч` : "—", style: "td", alignment: "center" },
+        { text: formatMoney(item.earned_total), style: "td", alignment: "right" },
+        { text: item.advances_total > 0 ? `−${formatMoney(item.advances_total)}` : "0 ₽", style: "td", alignment: "right", color: item.advances_total > 0 ? "#dc2626" : "#475569" },
+        { text: formatMoney(item.balance), style: "tdBold", alignment: "right", color: item.balance < 0 ? "#dc2626" : "#0f766e" },
+      ]);
+    });
+
+    const content = [
+      { text: `Ведомость по зарплате — ${monthTitle}`, style: "h1" },
+      { text: `Сформировано: ${generatedAt}`, style: "sub", margin: [0, 2, 0, 14] },
+      {
+        columns: [
+          {
+            stack: [
+              { text: "Начислено за дни", style: "kpiLabel" },
+              { text: formatMoney(t.earned_total), style: "kpiVal" },
+            ],
+          },
+          {
+            stack: [
+              { text: "Выдано авансов", style: "kpiLabel" },
+              { text: t.advances_total > 0 ? `−${formatMoney(t.advances_total)}` : formatMoney(0), style: "kpiVal", color: "#dc2626" },
+            ],
+          },
+          {
+            stack: [
+              { text: "Итого баланс", style: "kpiLabel" },
+              { text: formatMoney(t.balance_total), style: "kpiVal", color: t.balance_total < 0 ? "#dc2626" : "#0f766e" },
+            ],
+          },
+        ],
+        margin: [0, 0, 0, 16],
+      },
+      {
+        table: {
+          headerRows: 1,
+          widths: ["*", 52, 48, 74, 72, 78],
+          body: rows,
+        },
+        layout: "lightHorizontalLines",
+      },
+    ];
+
+    if (data.guests && data.guests.length) {
+      const guestRows = [
+        [
+          { text: "Дата", style: "th" },
+          { text: "Разовый работник", style: "th" },
+          { text: "Описание", style: "th" },
+          { text: "Сумма", style: "th", alignment: "right" },
+        ],
+      ];
+      data.guests.forEach((g) => {
+        guestRows.push([
+          { text: formatDateRu(g.work_date), style: "td" },
+          { text: g.name, style: "td" },
+          { text: g.description || "—", style: "td" },
+          { text: formatMoney(g.daily_rate), style: "tdBold", alignment: "right" },
+        ]);
+      });
+      content.push(
+        { text: `Разовые работники за месяц (итого ${formatMoney(t.guests_total || 0)})`, style: "h2", margin: [0, 18, 0, 6] },
+        { table: { headerRows: 1, widths: [64, 110, "*", 76], body: guestRows }, layout: "lightHorizontalLines" }
+      );
+    }
+
+    return {
+      pageSize: "A4",
+      pageMargins: [32, 34, 32, 34],
+      content,
+      styles: {
+        h1: { fontSize: 17, bold: true, color: "#0f172a" },
+        h2: { fontSize: 13, bold: true, color: "#0f172a" },
+        sub: { fontSize: 9, color: "#64748b" },
+        kpiLabel: { fontSize: 9, color: "#64748b" },
+        kpiVal: { fontSize: 14, bold: true, color: "#0f172a", margin: [0, 2, 0, 0] },
+        th: { fontSize: 9, bold: true, color: "#334155", fillColor: "#f1f5f9", margin: [2, 4, 2, 4] },
+        td: { fontSize: 9, color: "#1e293b", margin: [2, 4, 2, 4] },
+        tdBold: { fontSize: 9, bold: true, color: "#0f172a", margin: [2, 4, 2, 4] },
+      },
+      defaultStyle: { font: "Roboto" },
+    };
+  }
+
+  function buildEmployeePdfDefinition(item) {
+    const monthTitle = formatMonthLabel(state.month);
+    const dayRows = [
+      [
+        { text: "Дата", style: "th" },
+        { text: "Статус / часы", style: "th" },
+        { text: "Выполненная работа", style: "th" },
+        { text: "Начислено", style: "th", alignment: "right" },
+      ],
+    ];
+    (item.entries || []).forEach((e) => {
+      const sh = Number(e.shift_hours || item.shift_hours || 8);
+      const wh = Number(e.worked_hours || sh);
+      let statusStr = "Не работал";
+      if (e.worked) {
+        statusStr = wh < sh ? `Неполн. ${wh}/${sh}ч` : `Смена ${sh}ч`;
+        if (e.overtime_hours > 0) statusStr += ` +${e.overtime_hours}ч`;
+      }
+      dayRows.push([
+        { text: formatDateRu(e.work_date), style: "td" },
+        { text: statusStr, style: "td", color: e.worked ? "#0f766e" : "#dc2626" },
+        { text: e.description || "—", style: "td" },
+        { text: e.worked ? formatMoney(e.earned) : "0 ₽", style: "tdBold", alignment: "right" },
+      ]);
+    });
+
+    const content = [
+      { text: `Расчётный лист: ${item.name}`, style: "h1" },
+      { text: `${item.position ? `${item.position} • ` : ""}${monthTitle} • базовая ставка ${formatMoney(item.daily_rate)}/день`, style: "sub", margin: [0, 2, 0, 14] },
+      {
+        columns: [
+          { stack: [{ text: `Начислено (${item.worked_days} дн.)`, style: "kpiLabel" }, { text: formatMoney(item.earned_total), style: "kpiVal" }] },
+          { stack: [{ text: "Авансы", style: "kpiLabel" }, { text: item.advances_total > 0 ? `−${formatMoney(item.advances_total)}` : formatMoney(0), style: "kpiVal", color: "#dc2626" }] },
+          { stack: [{ text: "Итого баланс", style: "kpiLabel" }, { text: formatMoney(item.balance), style: "kpiVal", color: item.balance < 0 ? "#dc2626" : "#0f766e" }] },
+        ],
+        margin: [0, 0, 0, 14],
+      },
+      { text: "По дням:", style: "h2", margin: [0, 0, 0, 6] },
+      { table: { headerRows: 1, widths: [60, 86, "*", 72], body: dayRows }, layout: "lightHorizontalLines" },
+    ];
+
+    if (item.advances && item.advances.length) {
+      const advRows = [
+        [
+          { text: "Дата", style: "th" },
+          { text: "Комментарий", style: "th" },
+          { text: "Сумма", style: "th", alignment: "right" },
+        ],
+      ];
+      item.advances.forEach((a) => {
+        advRows.push([
+          { text: formatDateRu(a.advance_date), style: "td" },
+          { text: a.comment || "—", style: "td" },
+          { text: `−${formatMoney(a.amount)}`, style: "tdBold", alignment: "right", color: "#dc2626" },
+        ]);
+      });
+      content.push(
+        { text: "Выданные авансы:", style: "h2", margin: [0, 16, 0, 6] },
+        { table: { headerRows: 1, widths: [70, "*", 80], body: advRows }, layout: "lightHorizontalLines" }
+      );
+    }
+
+    return {
+      pageSize: "A4",
+      pageMargins: [32, 34, 32, 34],
+      content,
+      styles: {
+        h1: { fontSize: 17, bold: true, color: "#0f172a" },
+        h2: { fontSize: 12, bold: true, color: "#0f172a" },
+        sub: { fontSize: 9, color: "#64748b" },
+        kpiLabel: { fontSize: 9, color: "#64748b" },
+        kpiVal: { fontSize: 14, bold: true, color: "#0f172a", margin: [0, 2, 0, 0] },
+        th: { fontSize: 9, bold: true, color: "#334155", fillColor: "#f1f5f9", margin: [2, 4, 2, 4] },
+        td: { fontSize: 9, color: "#1e293b", margin: [2, 4, 2, 4] },
+        tdBold: { fontSize: 9, bold: true, color: "#0f172a", margin: [2, 4, 2, 4] },
+      },
+      defaultStyle: { font: "Roboto" },
+    };
+  }
+
   function buildEmployeeReport(item) {
     const lines = [
       `Расчёт зарплаты: ${item.name}`,
@@ -1515,9 +1744,18 @@
       await Promise.all([loadPayroll(), loadAdvances()]);
     });
 
-    document.getElementById("copyAllReportBtn").addEventListener("click", () => {
-      const txt = buildFullReport();
-      if (txt) copyText(txt);
+    document.getElementById("copyAllReportBtn").addEventListener("click", async (e) => {
+      const def = buildFullPdfDefinition();
+      if (!def) {
+        showToast("Нет данных для отчёта");
+        return;
+      }
+      await generateAndDeliverPdf(
+        def,
+        `vedomost_${state.month}.pdf`,
+        `📄 Ведомость по зарплате за ${formatMonthLabel(state.month)}`,
+        e.currentTarget
+      );
     });
 
     document.getElementById("advanceEmployeeFilter").addEventListener("change", async (e) => {
@@ -1770,8 +2008,15 @@
       closeModal("detailModal");
       if (empId) openEmployeeCalendar(empId, state.month);
     });
-    document.getElementById("detailCopyBtn").addEventListener("click", () => {
-      if (state.detailItem) copyText(buildEmployeeReport(state.detailItem));
+    document.getElementById("detailCopyBtn").addEventListener("click", async (e) => {
+      if (!state.detailItem) return;
+      const def = buildEmployeePdfDefinition(state.detailItem);
+      await generateAndDeliverPdf(
+        def,
+        `raschet_${state.detailItem.employee_id}_${state.month}.pdf`,
+        `📄 Расчётный лист: ${state.detailItem.name} (${formatMonthLabel(state.month)})`,
+        e.currentTarget
+      );
     });
     document.getElementById("detailAddAdvBtn").addEventListener("click", () => {
       const empId = state.detailItem ? state.detailItem.employee_id : null;
