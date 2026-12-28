@@ -1099,6 +1099,41 @@ export default {
         return jsonResp({ error: "Доступ только для просмотра своего календаря." }, 403);
       }
 
+      // Отправка сгенерированного PDF-отчёта прямо в чат пользователю в Telegram
+      if (path === "/api/report/send-pdf" && method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const b64 = String(body.pdf_base64 || "").trim();
+        const rawFilename = String(body.filename || "report.pdf").replace(/[^a-zA-Z0-9._-]/g, "_");
+        const filename = rawFilename.endsWith(".pdf") ? rawFilename : `${rawFilename}.pdf`;
+        const caption = String(body.caption || "📄 Отчёт по зарплате").slice(0, 900);
+
+        if (!b64) {
+          return jsonResp({ error: "Пустой PDF-файл." }, 400);
+        }
+
+        const binStr = atob(b64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+
+        const form = new FormData();
+        form.append("chat_id", String(auth.tgUser.id));
+        form.append("caption", caption);
+        form.append("document", new Blob([bytes], { type: "application/pdf" }), filename);
+
+        const cleanToken = String(env.BOT_TOKEN || "").trim();
+        const tgResp = await fetch(`https://api.telegram.org/bot${cleanToken}/sendDocument`, {
+          method: "POST",
+          body: form,
+        });
+        const tgData = await tgResp.json().catch(() => ({ ok: false, description: "Invalid Telegram response" }));
+        if (!tgData.ok) {
+          return jsonResp({ error: `Telegram не смог отправить PDF: ${tgData.description || "ошибка"}` }, 502);
+        }
+        return jsonResp({ sent: true, filename });
+      }
+
       // Employees
       if (path === "/api/employees" && method === "GET") {
         const { results } = await env.DB.prepare(
